@@ -2,12 +2,50 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import type { AssistantBrowserConfig, BrowserElement, BrowserPageState } from "../shared/contracts";
+import type {
+  AssistantBrowserConfig,
+  BrowserElement,
+  BrowserPageState,
+  BrowserStreamProfile,
+} from "../shared/contracts";
 
 export const IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 export const BROWSER_STEP_BUDGET_MS = 25_000;
 export const BROWSER_NAVIGATION_TIMEOUT_MS = 25_000;
 export const PASSWORD_MASK = "••••••••";
+export const BROWSER_LAN_HD_QUALITY = 65;
+export const BROWSER_RELAY_SAVER_QUALITY = 35;
+export const BROWSER_MIN_JPEG_QUALITY = 15;
+export const BROWSER_MAX_JPEG_QUALITY = 90;
+export const BROWSER_RELAY_SAVER_MAX_QUALITY = 45;
+
+export interface BrowserScreenshotQualityOptions {
+  lowBandwidth?: boolean;
+  quality?: number;
+}
+
+export interface BrowserResolvedScreenshotQuality {
+  quality: number;
+  streamProfile: BrowserStreamProfile;
+}
+
+export function resolveBrowserScreenshotQuality(
+  options?: BrowserScreenshotQualityOptions,
+): BrowserResolvedScreenshotQuality {
+  if (typeof options?.quality === "number" && Number.isFinite(options.quality)) {
+    const clamped = Math.min(
+      BROWSER_MAX_JPEG_QUALITY,
+      Math.max(BROWSER_MIN_JPEG_QUALITY, Math.round(options.quality)),
+    );
+    const streamProfile: BrowserStreamProfile =
+      clamped <= BROWSER_RELAY_SAVER_MAX_QUALITY ? "relay_saver" : "lan_hd";
+    return { quality: clamped, streamProfile };
+  }
+  if (options?.lowBandwidth) {
+    return { quality: BROWSER_RELAY_SAVER_QUALITY, streamProfile: "relay_saver" };
+  }
+  return { quality: BROWSER_LAN_HD_QUALITY, streamProfile: "lan_hd" };
+}
 
 export interface BrowserUrlPolicyResult {
   allowed: boolean;
@@ -351,6 +389,12 @@ export function redactBrowserObservation(input: BrowserObservationInput): Browse
   };
 }
 
+export interface BrowserDriverObserveOptions {
+  includeScreenshot?: boolean;
+  lowBandwidth?: boolean;
+  quality?: number;
+}
+
 export interface BrowserSessionDriver {
   goto(url: string): Promise<void>;
   reload(): Promise<void>;
@@ -358,7 +402,7 @@ export interface BrowserSessionDriver {
   tabs(): Promise<BrowserTabInfo[]>;
   selectTab(index: number): Promise<BrowserTabInfo[]>;
   closeTab(index?: number): Promise<BrowserTabInfo[]>;
-  observe(options?: { includeScreenshot?: boolean }): Promise<BrowserObservationInput>;
+  observe(options?: BrowserDriverObserveOptions): Promise<BrowserObservationInput>;
   click(target: { ref?: string; x?: number; y?: number }): Promise<void>;
   fill(target: { ref?: string; value: string }): Promise<void>;
   press(key: string): Promise<void>;
@@ -659,9 +703,13 @@ async function createPlaywrightDriver(options: {
 
       let screenshotDataUrl: string | null = null;
       if (observeOptions?.includeScreenshot) {
+        const { quality } = resolveBrowserScreenshotQuality({
+          lowBandwidth: observeOptions.lowBandwidth,
+          quality: observeOptions.quality,
+        });
         const buffer = await page.screenshot({
           type: "jpeg",
-          quality: 65,
+          quality,
           scale: "css",
         });
         screenshotDataUrl = `data:image/jpeg;base64,${buffer.toString("base64")}`;
@@ -856,6 +904,8 @@ export class AssistantBrowserManager {
     policy?: Partial<AssistantBrowserConfig>;
     url: string;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     assertBrowserUrlAllowed(input.url, input.policy, { mutating: false });
     const session = await this.ensureSession(input.assistantId, input.homeDir);
@@ -874,6 +924,8 @@ export class AssistantBrowserManager {
       homeDir: input.homeDir,
       policy: input.policy,
       includeScreenshot: input.includeScreenshot,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
   }
 
@@ -911,10 +963,14 @@ export class AssistantBrowserManager {
     homeDir: string;
     policy?: Partial<AssistantBrowserConfig>;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     const raw = await session.driver.observe({
       includeScreenshot: input.includeScreenshot,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
     session.lastActiveAt = this.now();
     return redactBrowserObservation(raw);
@@ -928,6 +984,8 @@ export class AssistantBrowserManager {
     x?: number;
     y?: number;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     await this.assertCurrentPageAllowedForMutation(session, input.policy);
@@ -943,6 +1001,8 @@ export class AssistantBrowserManager {
     ref: string;
     value: string;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     await this.assertCurrentPageAllowedForMutation(session, input.policy);
@@ -957,6 +1017,8 @@ export class AssistantBrowserManager {
     policy?: Partial<AssistantBrowserConfig>;
     key: string;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     await this.assertCurrentPageAllowedForMutation(session, input.policy);
@@ -971,6 +1033,8 @@ export class AssistantBrowserManager {
     policy?: Partial<AssistantBrowserConfig>;
     deltaY?: number;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     await session.driver.scroll(input.deltaY ?? 500);
@@ -986,6 +1050,8 @@ export class AssistantBrowserManager {
     urlIncludes?: string;
     ms?: number;
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserObservation> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     await session.driver.wait({
@@ -1003,6 +1069,8 @@ export class AssistantBrowserManager {
     policy?: Partial<AssistantBrowserConfig>;
     steps: BrowserStep[];
     includeScreenshot?: boolean;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<{ completedSteps: number; observation: BrowserObservation }> {
     if (input.steps.length < 1 || input.steps.length > 15) {
       throw new Error("browser_steps requires between 1 and 15 steps.");
@@ -1062,6 +1130,8 @@ export class AssistantBrowserManager {
       homeDir: input.homeDir,
       policy: input.policy,
       includeScreenshot: input.includeScreenshot,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
     return { completedSteps, observation };
   }
@@ -1070,7 +1140,13 @@ export class AssistantBrowserManager {
     assistantId: string;
     homeDir: string;
     policy?: Partial<AssistantBrowserConfig>;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserPageState> {
+    const { quality: jpegQuality, streamProfile } = resolveBrowserScreenshotQuality({
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
+    });
     const existing = this.sessions.get(input.assistantId);
     if (!existing) {
       return {
@@ -1079,6 +1155,8 @@ export class AssistantBrowserManager {
         title: null,
         screenshotDataUrl: null,
         elements: [],
+        jpegQuality,
+        streamProfile,
       };
     }
     const observed = await this.observe({
@@ -1086,6 +1164,8 @@ export class AssistantBrowserManager {
       homeDir: input.homeDir,
       policy: input.policy,
       includeScreenshot: true,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
     return {
       active: true,
@@ -1093,6 +1173,8 @@ export class AssistantBrowserManager {
       title: observed.title,
       screenshotDataUrl: observed.screenshotDataUrl,
       elements: observed.elements,
+      jpegQuality,
+      streamProfile,
     };
   }
 
@@ -1108,6 +1190,8 @@ export class AssistantBrowserManager {
     value?: string;
     key?: string;
     deltaY?: number;
+    lowBandwidth?: boolean;
+    quality?: number;
   }): Promise<BrowserPageState> {
     const session = await this.ensureSession(input.assistantId, input.homeDir);
     switch (input.action) {
@@ -1143,6 +1227,8 @@ export class AssistantBrowserManager {
       assistantId: input.assistantId,
       homeDir: input.homeDir,
       policy: input.policy,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
   }
 

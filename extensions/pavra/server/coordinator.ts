@@ -866,11 +866,15 @@ export class Coordinator {
           assistantId: input.assistantId,
           homeDir: this.assistantDirectory(input.assistantId),
           policy: assistant.browser,
+          lowBandwidth: input.lowBandwidth,
+          quality: input.quality,
         })
       : await this.member().call(serverId, memberBrowserState, {
           assistantId: input.assistantId,
           subdirectory,
           ...(assistant.browser ? { policy: assistant.browser } : {}),
+          ...(input.lowBandwidth !== undefined ? { lowBandwidth: input.lowBandwidth } : {}),
+          ...(input.quality !== undefined ? { quality: input.quality } : {}),
         });
     if (liveState.active) return liveState;
     const pending = (this.store.snapshot().takeovers ?? []).findLast(
@@ -883,6 +887,10 @@ export class Coordinator {
         title: pending.title ?? null,
         screenshotDataUrl: pending.screenshotDataUrl ?? null,
         elements: [],
+        ...(liveState.jpegQuality !== undefined ? { jpegQuality: liveState.jpegQuality } : {}),
+        ...(liveState.streamProfile !== undefined
+          ? { streamProfile: liveState.streamProfile }
+          : {}),
       };
     }
     return liveState;
@@ -907,6 +915,8 @@ export class Coordinator {
           value: input.value,
           key: input.key,
           deltaY: input.deltaY,
+          lowBandwidth: input.lowBandwidth,
+          quality: input.quality,
         })
       : await this.member().call(serverId, memberBrowserAction, {
           assistantId: input.assistantId,
@@ -920,6 +930,8 @@ export class Coordinator {
           ...(input.value !== undefined ? { value: input.value } : {}),
           ...(input.key !== undefined ? { key: input.key } : {}),
           ...(input.deltaY !== undefined ? { deltaY: input.deltaY } : {}),
+          ...(input.lowBandwidth !== undefined ? { lowBandwidth: input.lowBandwidth } : {}),
+          ...(input.quality !== undefined ? { quality: input.quality } : {}),
         });
 
     const pendingTakeovers = (this.store.snapshot().takeovers ?? []).filter(

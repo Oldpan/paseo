@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import {
   browserPageState,
@@ -7,12 +7,82 @@ import {
   resolveTakeover,
   type BrowserElement,
   type BrowserPageState,
+  type BrowserStreamProfile,
   type Takeover,
 } from "../../../../../extensions/pavra/shared/contracts";
 import type { PavraData } from "../data";
 import { FormFrame, PavraInput } from "./FormChrome";
 import { ctrlShadow, text as type, webTransition } from "./theme";
 import { useTheme } from "./ThemeProvider";
+
+export const BROWSER_RELAY_SAVER_RTT_MS = 350;
+export const BROWSER_LAN_HD_POLL_MS = 1500;
+export const BROWSER_RELAY_SAVER_POLL_MS = 3500;
+
+export interface TakeoverBandwidthState {
+  autoLowBandwidth: boolean;
+  manualLowBandwidth: boolean | null;
+  lastRttMs: number | null;
+}
+
+export interface ResolvedTakeoverBandwidthMode {
+  lowBandwidth: boolean;
+  streamProfile: BrowserStreamProfile;
+  label: "Relay Saver · 35%" | "LAN HD · 65%";
+  pollIntervalMs: number;
+}
+
+export function resolveTakeoverBandwidthMode(
+  state: Pick<TakeoverBandwidthState, "autoLowBandwidth" | "manualLowBandwidth">,
+): ResolvedTakeoverBandwidthMode {
+  const lowBandwidth = state.manualLowBandwidth ?? state.autoLowBandwidth;
+  if (lowBandwidth) {
+    return {
+      lowBandwidth: true,
+      streamProfile: "relay_saver",
+      label: "Relay Saver · 35%",
+      pollIntervalMs: BROWSER_RELAY_SAVER_POLL_MS,
+    };
+  }
+  return {
+    lowBandwidth: false,
+    streamProfile: "lan_hd",
+    label: "LAN HD · 65%",
+    pollIntervalMs: BROWSER_LAN_HD_POLL_MS,
+  };
+}
+
+export function recordTakeoverRtt(
+  prev: TakeoverBandwidthState,
+  rttMs: number,
+): TakeoverBandwidthState {
+  const safeRttMs = Math.max(0, Math.round(rttMs));
+  const autoLowBandwidth = prev.autoLowBandwidth || safeRttMs > BROWSER_RELAY_SAVER_RTT_MS;
+  return {
+    ...prev,
+    lastRttMs: safeRttMs,
+    autoLowBandwidth,
+  };
+}
+
+export function formatTakeoverAutoRefreshLabel(
+  autoRefresh: boolean,
+  lowBandwidth: boolean,
+): string {
+  if (!autoRefresh) return "Auto-refresh · Off";
+  return lowBandwidth ? "Auto-refresh · 3.5s" : "Auto-refresh · 1.5s";
+}
+
+function resolveActionBgColor(
+  accent: boolean,
+  hovered: boolean,
+  t: ReturnType<typeof useTheme>["palette"],
+): string {
+  if (accent) {
+    return hovered ? t.brandAccentHover : t.brandAccent;
+  }
+  return hovered ? t.surfaceHover : t.surfacePrimary;
+}
 
 function ActionButton({
   children,
@@ -45,13 +115,7 @@ function ActionButton({
             borderRadius: 999,
             borderWidth: 1,
             borderColor: t.retroBorder,
-            backgroundColor: accent
-              ? hovered
-                ? t.brandAccentHover
-                : t.brandAccent
-              : hovered
-                ? t.surfaceHover
-                : t.surfacePrimary,
+            backgroundColor: resolveActionBgColor(accent, hovered, t),
             paddingHorizontal: 11,
             justifyContent: "center",
             opacity: disabled ? 0.45 : 1,
@@ -196,6 +260,47 @@ export function TakeoverCard({
   );
 }
 
+function TakeoverStreamControls({
+  bandwidthMode,
+  autoRefresh,
+  lastRttMs,
+  onToggleBandwidth,
+  onToggleAutoRefresh,
+}: {
+  bandwidthMode: ResolvedTakeoverBandwidthMode;
+  autoRefresh: boolean;
+  lastRttMs: number | null;
+  onToggleBandwidth(): void;
+  onToggleAutoRefresh(): void;
+}) {
+  const { palette: t } = useTheme();
+  return (
+    <View style={{ flexDirection: "row", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+      <ActionButton
+        testID="takeover-bandwidth-toggle"
+        label={bandwidthMode.label}
+        accent={bandwidthMode.lowBandwidth}
+        onPress={onToggleBandwidth}
+      >
+        {bandwidthMode.label}
+      </ActionButton>
+      <ActionButton
+        testID="takeover-auto-refresh-toggle"
+        label="Toggle auto-refresh"
+        accent={autoRefresh}
+        onPress={onToggleAutoRefresh}
+      >
+        {formatTakeoverAutoRefreshLabel(autoRefresh, bandwidthMode.lowBandwidth)}
+      </ActionButton>
+      {lastRttMs !== null ? (
+        <Text testID="takeover-rtt-badge" style={type(t.textMuted, 11)}>
+          {`RTT ${lastRttMs}ms`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 export function BrowserTakeoverModal({
   takeover,
   assistantName = "Assistant",
@@ -224,6 +329,25 @@ export function BrowserTakeoverModal({
   const [fillKey, setFillKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bandwidthState, setBandwidthState] = useState<TakeoverBandwidthState>({
+    autoLowBandwidth: false,
+    manualLowBandwidth: null,
+    lastRttMs: null,
+  });
+  const [autoRefresh, setAutoRefresh] = useState(false);
+
+  const bandwidthMode = resolveTakeoverBandwidthMode(bandwidthState);
+  const lowBandwidthRef = useRef(bandwidthMode.lowBandwidth);
+  lowBandwidthRef.current = bandwidthMode.lowBandwidth;
+  const inFlightCountRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const applySnapshot = useCallback((next: BrowserPageState) => {
     setSnapshot(next);
@@ -239,22 +363,73 @@ export function BrowserTakeoverModal({
     });
   }, []);
 
-  const refreshState = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const next = await data.call(browserPageState, { assistantId: takeover.assistantId });
-      applySnapshot(next);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setBusy(false);
-    }
-  }, [applySnapshot, data, takeover.assistantId]);
+  const refreshState = useCallback(
+    async (options?: { lowBandwidthOverride?: boolean; background?: boolean }) => {
+      const effectiveLowBandwidth = options?.lowBandwidthOverride ?? lowBandwidthRef.current;
+      const isBackground = Boolean(options?.background);
+      inFlightCountRef.current += 1;
+      if (!isBackground) {
+        setBusy(true);
+        setError(null);
+      }
+      const startedAt = Date.now();
+      try {
+        const next = await data.call(browserPageState, {
+          assistantId: takeover.assistantId,
+          lowBandwidth: effectiveLowBandwidth,
+        });
+        const elapsedMs = Date.now() - startedAt;
+        if (!mountedRef.current) return;
+        setBandwidthState((prev) => recordTakeoverRtt(prev, elapsedMs));
+        applySnapshot(next);
+      } catch (failure) {
+        if (!mountedRef.current) return;
+        if (!isBackground) {
+          setError(failure instanceof Error ? failure.message : String(failure));
+        }
+      } finally {
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        if (!isBackground && mountedRef.current) {
+          setBusy(false);
+        }
+      }
+    },
+    [applySnapshot, data, takeover.assistantId],
+  );
 
   useEffect(() => {
     void refreshState();
   }, [refreshState]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const pollMs = bandwidthMode.pollIntervalMs;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timerId = setTimeout(() => {
+        void runPoll();
+      }, pollMs);
+    };
+
+    const runPoll = async () => {
+      if (cancelled) return;
+      if (inFlightCountRef.current === 0) {
+        await refreshState({ background: true });
+      }
+      scheduleNext();
+    };
+
+    scheduleNext();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        clearTimeout(timerId);
+      }
+    };
+  }, [autoRefresh, bandwidthMode.pollIntervalMs, refreshState]);
 
   const performRemoteAction = useCallback(
     async (input: {
@@ -267,22 +442,49 @@ export function BrowserTakeoverModal({
       key?: string;
       deltaY?: number;
     }) => {
+      const effectiveLowBandwidth = lowBandwidthRef.current;
+      inFlightCountRef.current += 1;
       setBusy(true);
       setError(null);
+      const startedAt = Date.now();
       try {
         const next = await data.call(browserRemoteAction, {
           assistantId: takeover.assistantId,
           ...input,
+          lowBandwidth: effectiveLowBandwidth,
         });
+        const elapsedMs = Date.now() - startedAt;
+        if (!mountedRef.current) return;
+        setBandwidthState((prev) => recordTakeoverRtt(prev, elapsedMs));
         applySnapshot(next);
       } catch (failure) {
+        if (!mountedRef.current) return;
         setError(failure instanceof Error ? failure.message : String(failure));
       } finally {
-        setBusy(false);
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        if (mountedRef.current) {
+          setBusy(false);
+        }
       }
     },
     [applySnapshot, data, takeover.assistantId],
   );
+
+  const handleToggleBandwidth = useCallback(() => {
+    const nextLowBandwidth = !lowBandwidthRef.current;
+    lowBandwidthRef.current = nextLowBandwidth;
+    setBandwidthState((prev) => ({
+      ...prev,
+      manualLowBandwidth: nextLowBandwidth,
+    }));
+    if (inFlightCountRef.current === 0) {
+      void refreshState({ lowBandwidthOverride: nextLowBandwidth });
+    }
+  }, [refreshState]);
+
+  const handleToggleAutoRefresh = useCallback(() => {
+    setAutoRefresh((prev) => !prev);
+  }, []);
 
   const handleResolve = useCallback(async () => {
     setBusy(true);
@@ -364,6 +566,14 @@ export function BrowserTakeoverModal({
             Reload
           </ActionButton>
         </View>
+
+        <TakeoverStreamControls
+          bandwidthMode={bandwidthMode}
+          autoRefresh={autoRefresh}
+          lastRttMs={bandwidthState.lastRttMs}
+          onToggleBandwidth={handleToggleBandwidth}
+          onToggleAutoRefresh={handleToggleAutoRefresh}
+        />
 
         {error ? (
           <Text accessibilityRole="alert" style={type(t.destructive, 12)}>

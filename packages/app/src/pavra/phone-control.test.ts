@@ -2,6 +2,44 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: async () => null,
+    setItem: async () => undefined,
+    removeItem: async () => undefined,
+  },
+}));
+
+vi.mock("react-native", () => ({
+  Image: "Image",
+  Pressable: "Pressable",
+  Text: "Text",
+  View: "View",
+  Platform: { OS: "web", select: (opts: Record<string, unknown>) => opts.web ?? opts.default },
+}));
+
+vi.mock("@/constants/platform", () => ({
+  isWeb: true,
+  isNative: false,
+  getIsElectron: () => false,
+}));
+
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => null,
+  useHostRuntimeIsConnected: () => false,
+  useHostRuntimeSnapshot: () => null,
+}));
+
+vi.mock("./ui/FormChrome", () => ({
+  FormFrame: () => null,
+  PavraInput: () => null,
+}));
+
+vi.mock("./ui/ThemeProvider", () => ({
+  useTheme: () => ({ name: "light" as const, palette: {} }),
+}));
+
 import {
   DEMO_PHONE_SCREENSHOT_BASE64,
   buildPhoneRegistrationPayload,
@@ -24,6 +62,12 @@ import {
   toPhoneScreenshotUri,
   usePhoneControlStore,
 } from "./phone-control";
+import {
+  formatTakeoverAutoRefreshLabel,
+  recordTakeoverRtt,
+  resolveTakeoverBandwidthMode,
+} from "./ui/BrowserTakeoverModal";
+import { executeAdaptivePhoneCommand, resolvePhoneStreamProfile } from "./use-phone-control-worker";
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -539,5 +583,153 @@ describe("pavra phone-control helpers & store", () => {
     for (const id of ["phone-live-card", "phone-live-card-open-mini", "phone-live-card-takeover"]) {
       expect(liveCardSrc).toContain(id);
     }
+  });
+
+  it("resolves LAN HD vs Relay Saver stream profiles for Phone Control and Browser Takeover", async () => {
+    expect(resolvePhoneStreamProfile({})).toEqual({
+      profile: "lan_hd",
+      maxWidth: 720,
+      jpegQuality: 70,
+      pollIntervalMs: 1200,
+    });
+    expect(resolvePhoneStreamProfile({ isRelay: false, rttMs: 350 })).toEqual({
+      profile: "lan_hd",
+      maxWidth: 720,
+      jpegQuality: 70,
+      pollIntervalMs: 1200,
+    });
+    expect(resolvePhoneStreamProfile({ isRelay: false, rttMs: 351 })).toEqual({
+      profile: "relay_saver",
+      maxWidth: 540,
+      jpegQuality: 40,
+      pollIntervalMs: 2500,
+    });
+    expect(resolvePhoneStreamProfile({ isRelay: true, rttMs: 40 })).toEqual({
+      profile: "relay_saver",
+      maxWidth: 540,
+      jpegQuality: 40,
+      pollIntervalMs: 2500,
+    });
+    expect(
+      resolvePhoneStreamProfile({ isRelay: false, rttMs: 25, forceLowBandwidth: true }),
+    ).toEqual({
+      profile: "relay_saver",
+      maxWidth: 540,
+      jpegQuality: 40,
+      pollIntervalMs: 2500,
+    });
+
+    const nativeCalls: Array<Record<string, unknown>> = [];
+    const executePhoneDisplayActionAsync = vi.fn(async (action: Record<string, unknown>) => {
+      nativeCalls.push(action);
+      return {
+        ok: true,
+        action: String(action.type),
+        screenshotBase64: DEMO_PHONE_SCREENSHOT_BASE64,
+      };
+    });
+
+    const lanOut = await executeAdaptivePhoneCommand(
+      {
+        commandId: "cmd-stream-lan",
+        kind: "observe",
+        payload: { packageName: "com.tencent.mm", includeScreenshot: true },
+      },
+      { isRelay: false, rttMs: 42 },
+      { executePhoneDisplayActionAsync },
+    );
+    expect(nativeCalls[0]).toMatchObject({
+      streamProfile: "lan_hd",
+      maxWidth: 720,
+      jpegQuality: 70,
+      quality: 70,
+      maxLongEdge: 1280,
+    });
+    expect(lanOut.result).toMatchObject({
+      streamProfile: "lan_hd",
+      maxWidth: 720,
+      jpegQuality: 70,
+    });
+
+    const relayOut = await executeAdaptivePhoneCommand(
+      {
+        commandId: "cmd-stream-relay",
+        kind: "observe",
+        payload: { packageName: "com.tencent.mm", includeScreenshot: true },
+      },
+      { isRelay: true, rttMs: 420 },
+      { executePhoneDisplayActionAsync },
+    );
+    expect(nativeCalls[1]).toMatchObject({
+      streamProfile: "relay_saver",
+      maxWidth: 540,
+      jpegQuality: 40,
+      quality: 40,
+      maxLongEdge: 960,
+    });
+    expect(relayOut.result).toMatchObject({
+      streamProfile: "relay_saver",
+      maxWidth: 540,
+      jpegQuality: 40,
+    });
+
+    // BrowserTakeoverModal RTT auto-downgrade + manual override + toggle testIDs
+    const initialState = {
+      autoLowBandwidth: false,
+      manualLowBandwidth: null,
+      lastRttMs: null,
+    };
+    expect(resolveTakeoverBandwidthMode(initialState)).toEqual({
+      lowBandwidth: false,
+      streamProfile: "lan_hd",
+      label: "LAN HD · 65%",
+      pollIntervalMs: 1500,
+    });
+    expect(formatTakeoverAutoRefreshLabel(false, false)).toBe("Auto-refresh · Off");
+    expect(formatTakeoverAutoRefreshLabel(true, false)).toBe("Auto-refresh · 1.5s");
+    expect(formatTakeoverAutoRefreshLabel(true, true)).toBe("Auto-refresh · 3.5s");
+
+    const fastState = recordTakeoverRtt(initialState, 180);
+    expect(fastState).toEqual({
+      autoLowBandwidth: false,
+      manualLowBandwidth: null,
+      lastRttMs: 180,
+    });
+
+    const highRttState = recordTakeoverRtt(fastState, 410);
+    expect(highRttState).toEqual({
+      autoLowBandwidth: true,
+      manualLowBandwidth: null,
+      lastRttMs: 410,
+    });
+    expect(resolveTakeoverBandwidthMode(highRttState)).toEqual({
+      lowBandwidth: true,
+      streamProfile: "relay_saver",
+      label: "Relay Saver · 35%",
+      pollIntervalMs: 3500,
+    });
+
+    // Manual override back to LAN HD
+    expect(
+      resolveTakeoverBandwidthMode({
+        ...highRttState,
+        manualLowBandwidth: false,
+      }),
+    ).toEqual({
+      lowBandwidth: false,
+      streamProfile: "lan_hd",
+      label: "LAN HD · 65%",
+      pollIntervalMs: 1500,
+    });
+
+    const browserModalSrc = readFileSync(
+      path.join(currentDir, "ui", "BrowserTakeoverModal.tsx"),
+      "utf8",
+    );
+    expect(browserModalSrc).not.toContain("useUnistyles");
+    expect(browserModalSrc).toContain('testID="takeover-bandwidth-toggle"');
+    expect(browserModalSrc).toContain('testID="takeover-auto-refresh-toggle"');
+    expect(browserModalSrc).toContain("Relay Saver · 35%");
+    expect(browserModalSrc).toContain("LAN HD · 65%");
   });
 });

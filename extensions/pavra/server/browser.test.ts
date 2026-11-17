@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { callAgentTool } from "./agent-tools";
 import {
   AssistantBrowserManager,
+  type BrowserDriverObserveOptions,
   type BrowserObservationInput,
   type BrowserSessionDriver,
   type BrowserTabInfo,
@@ -12,9 +13,11 @@ import {
   PASSWORD_MASK,
   checkBrowserUrlPolicy,
   redactBrowserObservation,
+  resolveBrowserScreenshotQuality,
 } from "./browser";
 import { Coordinator } from "./coordinator";
 import { FakeExecution } from "./execution.fake";
+import { executeMemberBrowserOperation } from "./member";
 import { ChatStore } from "./store";
 
 const SKY_ID = "3a60bb8e-3065-44f1-81ec-d3ce929fded2";
@@ -24,6 +27,7 @@ function createFakeDriverState() {
   let currentTitle = "Sign in · Example";
   let closed = false;
   const actions: string[] = [];
+  const observeCalls: BrowserDriverObserveOptions[] = [];
   let tabs: BrowserTabInfo[] = [
     { index: 0, url: "https://example.com/login", title: "Sign in · Example", active: true },
   ];
@@ -74,11 +78,24 @@ function createFakeDriverState() {
       return tabs;
     },
     async observe(options) {
+      observeCalls.push(options ?? {});
+      let screenshotDataUrl: string | null = null;
+      if (options?.includeScreenshot) {
+        const resolved = resolveBrowserScreenshotQuality({
+          lowBandwidth: options.lowBandwidth,
+          quality: options.quality,
+        });
+        const payload =
+          resolved.streamProfile === "relay_saver"
+            ? "/9j/saver35=="
+            : "/9j/4AAQSkZJRgABAQAAAQABAAD/lan_hd_65_full_payload==";
+        screenshotDataUrl = `data:image/jpeg;base64,${payload}`;
+      }
       return {
         ...observation,
         url: currentUrl,
         title: currentTitle,
-        screenshotDataUrl: options?.includeScreenshot ? observation.screenshotDataUrl : null,
+        screenshotDataUrl,
       };
     },
     async click(target) {
@@ -105,6 +122,7 @@ function createFakeDriverState() {
   return {
     driver,
     actions,
+    observeCalls,
     isClosed: () => closed,
     setUrl: (url: string) => {
       currentUrl = url;
@@ -445,5 +463,244 @@ describe("AssistantBrowserManager & Coordinator Takeover Lifecycle", () => {
 
     await coordinator.close();
     store.close();
+  });
+
+  it("resolves screenshot quality profiles and adapts getPageState, remoteAction, and member calls for lowBandwidth", async () => {
+    expect(resolveBrowserScreenshotQuality()).toEqual({
+      quality: 65,
+      streamProfile: "lan_hd",
+    });
+    expect(resolveBrowserScreenshotQuality({ lowBandwidth: false })).toEqual({
+      quality: 65,
+      streamProfile: "lan_hd",
+    });
+    expect(resolveBrowserScreenshotQuality({ lowBandwidth: true })).toEqual({
+      quality: 35,
+      streamProfile: "relay_saver",
+    });
+    expect(resolveBrowserScreenshotQuality({ quality: 5 })).toEqual({
+      quality: 15,
+      streamProfile: "relay_saver",
+    });
+    expect(resolveBrowserScreenshotQuality({ quality: 45 })).toEqual({
+      quality: 45,
+      streamProfile: "relay_saver",
+    });
+    expect(resolveBrowserScreenshotQuality({ quality: 46 })).toEqual({
+      quality: 46,
+      streamProfile: "lan_hd",
+    });
+    expect(resolveBrowserScreenshotQuality({ quality: 120 })).toEqual({
+      quality: 90,
+      streamProfile: "lan_hd",
+    });
+    expect(resolveBrowserScreenshotQuality({ lowBandwidth: true, quality: 75 })).toEqual({
+      quality: 75,
+      streamProfile: "lan_hd",
+    });
+
+    const root = makeTempDir();
+    const fake = createFakeDriverState();
+    const manager = new AssistantBrowserManager({
+      driverFactory: async () => fake.driver,
+    });
+    const homeDir = path.join(root, "assistants", SKY_ID);
+
+    // Inactive session still reports resolved stream profile & quality
+    const inactiveSaver = await manager.getPageState({
+      assistantId: SKY_ID,
+      homeDir,
+      lowBandwidth: true,
+    });
+    expect(inactiveSaver).toMatchObject({
+      active: false,
+      jpegQuality: 35,
+      streamProfile: "relay_saver",
+    });
+
+    await manager.open({
+      assistantId: SKY_ID,
+      homeDir,
+      policy: { enabled: true },
+      url: "https://example.com/",
+      includeScreenshot: true,
+    });
+
+    const hdState = await manager.getPageState({
+      assistantId: SKY_ID,
+      homeDir,
+      lowBandwidth: false,
+    });
+    expect(hdState).toMatchObject({
+      active: true,
+      jpegQuality: 65,
+      streamProfile: "lan_hd",
+    });
+    expect(fake.observeCalls.at(-1)).toMatchObject({
+      includeScreenshot: true,
+      lowBandwidth: false,
+    });
+
+    const saverState = await manager.getPageState({
+      assistantId: SKY_ID,
+      homeDir,
+      lowBandwidth: true,
+    });
+    expect(saverState).toMatchObject({
+      active: true,
+      jpegQuality: 35,
+      streamProfile: "relay_saver",
+    });
+    expect(fake.observeCalls.at(-1)).toMatchObject({
+      includeScreenshot: true,
+      lowBandwidth: true,
+    });
+    expect((saverState.screenshotDataUrl ?? "").length).toBeLessThan(
+      (hdState.screenshotDataUrl ?? "").length,
+    );
+
+    const actionSaverState = await manager.remoteAction({
+      assistantId: SKY_ID,
+      homeDir,
+      policy: { enabled: true },
+      action: "scroll",
+      deltaY: 320,
+      lowBandwidth: true,
+    });
+    expect(actionSaverState).toMatchObject({
+      active: true,
+      jpegQuality: 35,
+      streamProfile: "relay_saver",
+    });
+
+    const actionExplicitState = await manager.remoteAction({
+      assistantId: SKY_ID,
+      homeDir,
+      policy: { enabled: true },
+      action: "reload",
+      lowBandwidth: false,
+      quality: 28,
+    });
+    expect(actionExplicitState).toMatchObject({
+      active: true,
+      jpegQuality: 28,
+      streamProfile: "relay_saver",
+    });
+
+    // Member operation adapter forwards lowBandwidth and quality for state & action kinds
+    const memberStateOut = await executeMemberBrowserOperation(manager, {
+      assistantId: SKY_ID,
+      homeDir,
+      operation: "state",
+      lowBandwidth: true,
+    });
+    expect(memberStateOut).toMatchObject({
+      active: true,
+      jpegQuality: 35,
+      streamProfile: "relay_saver",
+    });
+
+    const memberActionOut = await executeMemberBrowserOperation(manager, {
+      assistantId: SKY_ID,
+      homeDir,
+      operation: "action",
+      payload: { action: "reload" },
+      lowBandwidth: false,
+      quality: 70,
+    });
+    expect(memberActionOut).toMatchObject({
+      active: true,
+      jpegQuality: 70,
+      streamProfile: "lan_hd",
+    });
+
+    // Coordinator routes lowBandwidth & quality to member-hosted assistants via memberBrowserState / memberBrowserAction
+    const memberAssistantId = "88888888-4444-4444-8888-888888888888";
+    const memberHomeDir = path.join(root, "member-assistants", memberAssistantId);
+    const memberFake = createFakeDriverState();
+    const memberManager = new AssistantBrowserManager({
+      driverFactory: async () => memberFake.driver,
+    });
+    await memberManager.open({
+      assistantId: memberAssistantId,
+      homeDir: memberHomeDir,
+      policy: { enabled: true },
+      url: "https://example.com/dashboard",
+      includeScreenshot: true,
+    });
+
+    const store = new ChatStore(":memory:");
+    const coordinator = new Coordinator(store, root, {
+      execution: new FakeExecution(),
+      machines: {
+        self: async () => "srv_coord",
+        isMember: (serverId) => serverId === "srv_member_1",
+        online: async () => true,
+        list: async () => [
+          { serverId: "srv_coord", label: "Coord", role: "coordinator" },
+          { serverId: "srv_member_1", label: "Member 1", role: "member" },
+        ],
+        call: async (_serverId, contract, rpcInput) => {
+          const payload = rpcInput as Record<string, unknown>;
+          if (contract.name === "member.home.prepare") {
+            return { directory: memberHomeDir } as never;
+          }
+          if (contract.name === "member.browser.state") {
+            return (await memberManager.getPageState({
+              assistantId: String(payload.assistantId),
+              homeDir: memberHomeDir,
+              lowBandwidth: payload.lowBandwidth as boolean | undefined,
+              quality: payload.quality as number | undefined,
+            })) as never;
+          }
+          if (contract.name === "member.browser.action") {
+            return (await memberManager.remoteAction({
+              assistantId: String(payload.assistantId),
+              homeDir: memberHomeDir,
+              action: payload.action as "reload",
+              lowBandwidth: payload.lowBandwidth as boolean | undefined,
+              quality: payload.quality as number | undefined,
+            })) as never;
+          }
+          throw new Error(`Unexpected member RPC ${contract.name}`);
+        },
+      },
+    });
+    coordinator.attach();
+    coordinator.saveAssistant({
+      id: memberAssistantId,
+      name: "RemoteBot",
+      provider: "codex/gpt-5",
+      persona: "Member assistant",
+      serverId: "srv_member_1",
+      browser: { enabled: true },
+    });
+
+    const coordMemberSaver = await coordinator.browserPageState({
+      assistantId: memberAssistantId,
+      lowBandwidth: true,
+    });
+    expect(coordMemberSaver).toMatchObject({
+      active: true,
+      url: "https://example.com/dashboard",
+      jpegQuality: 35,
+      streamProfile: "relay_saver",
+    });
+
+    const coordMemberHdAction = await coordinator.browserRemoteAction({
+      assistantId: memberAssistantId,
+      action: "reload",
+      lowBandwidth: false,
+    });
+    expect(coordMemberHdAction).toMatchObject({
+      active: true,
+      jpegQuality: 65,
+      streamProfile: "lan_hd",
+    });
+
+    await coordinator.close();
+    store.close();
+    await memberManager.stopAll();
+    await manager.stopAll();
   });
 });

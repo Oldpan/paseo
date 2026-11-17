@@ -25,6 +25,12 @@ function optNum(value: unknown): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
+function optBool(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+const remoteActionKindSchema = z.enum(["goto", "click", "fill", "press", "scroll", "reload"]);
+
 export async function executeMemberBrowserOperation(
   manager: AssistantBrowserManager,
   input: {
@@ -33,14 +39,20 @@ export async function executeMemberBrowserOperation(
     operation: MemberBrowserOperation;
     policy?: Partial<AssistantBrowserConfig>;
     payload?: Record<string, unknown>;
+    lowBandwidth?: boolean;
+    quality?: number;
   },
 ): Promise<unknown> {
   const payload = input.payload ?? {};
+  const lowBandwidth = input.lowBandwidth ?? optBool(payload.lowBandwidth);
+  const quality = input.quality ?? optNum(payload.quality);
   const base = {
     assistantId: input.assistantId,
     homeDir: input.homeDir,
     policy: input.policy,
     includeScreenshot: Boolean(payload.includeScreenshot),
+    lowBandwidth,
+    quality,
   };
   switch (input.operation) {
     case "open":
@@ -87,6 +99,30 @@ export async function executeMemberBrowserOperation(
       return manager.steps({
         ...base,
         steps: z.array(browserStepSchema).min(1).max(15).parse(payload.steps),
+      });
+    case "state":
+      return manager.getPageState({
+        assistantId: input.assistantId,
+        homeDir: input.homeDir,
+        policy: input.policy,
+        lowBandwidth,
+        quality,
+      });
+    case "action":
+      return manager.remoteAction({
+        assistantId: input.assistantId,
+        homeDir: input.homeDir,
+        policy: input.policy,
+        action: remoteActionKindSchema.parse(payload.action),
+        url: optStr(payload.url),
+        ref: optStr(payload.ref),
+        x: optNum(payload.x),
+        y: optNum(payload.y),
+        value: optStr(payload.value),
+        key: optStr(payload.key),
+        deltaY: optNum(payload.deltaY),
+        lowBandwidth,
+        quality,
       });
   }
 }

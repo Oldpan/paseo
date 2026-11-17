@@ -737,18 +737,29 @@ export const browserElementSchema = z.object({
 });
 export type BrowserElement = z.infer<typeof browserElementSchema>;
 
+export const browserStreamProfileValues = ["lan_hd", "relay_saver"] as const;
+export const browserStreamProfileSchema = z.enum(browserStreamProfileValues);
+export type BrowserStreamProfile = z.infer<typeof browserStreamProfileSchema>;
+
 export const browserPageStateOutputSchema = z.object({
   active: z.boolean(),
   url: z.string().nullable(),
   title: z.string().nullable(),
   screenshotDataUrl: z.string().nullable(),
   elements: z.array(browserElementSchema),
+  jpegQuality: z.number().int().min(15).max(90).optional(),
+  streamProfile: browserStreamProfileSchema.optional(),
 });
+export const browserPageStateSchema = browserPageStateOutputSchema;
 export type BrowserPageState = z.infer<typeof browserPageStateOutputSchema>;
 
 export const browserPageState = defineRpc({
   name: "chat.browser.state",
-  input: z.object({ assistantId: z.string().uuid() }),
+  input: z.object({
+    assistantId: z.string().uuid(),
+    lowBandwidth: z.boolean().optional(),
+    quality: z.number().int().min(15).max(90).optional(),
+  }),
   output: browserPageStateOutputSchema,
 });
 
@@ -764,6 +775,8 @@ export const browserRemoteAction = defineRpc({
     value: z.string().optional(),
     key: z.string().optional(),
     deltaY: z.number().optional(),
+    lowBandwidth: z.boolean().optional(),
+    quality: z.number().int().min(15).max(90).optional(),
   }),
   output: browserPageStateOutputSchema,
 });

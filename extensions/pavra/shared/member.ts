@@ -196,6 +196,8 @@ export const memberBrowserOperationSchema = z.enum([
   "scroll",
   "wait",
   "steps",
+  "state",
+  "action",
 ]);
 export type MemberBrowserOperation = z.output<typeof memberBrowserOperationSchema>;
 
@@ -205,6 +207,8 @@ export const memberBrowserCall = defineRpc({
     operation: memberBrowserOperationSchema,
     policy: assistantBrowserSchema.optional(),
     payload: z.record(z.string(), z.unknown()).optional(),
+    lowBandwidth: z.boolean().optional(),
+    quality: z.number().int().min(15).max(90).optional(),
   }),
   output: z.object({ result: z.unknown() }),
 });
@@ -213,6 +217,8 @@ export const memberBrowserState = defineRpc({
   name: "member.browser.state",
   input: assistantHomeInput.extend({
     policy: assistantBrowserSchema.optional(),
+    lowBandwidth: z.boolean().optional(),
+    quality: z.number().int().min(15).max(90).optional(),
   }),
   output: browserPageStateOutputSchema,
 });
@@ -229,6 +235,8 @@ export const memberBrowserAction = defineRpc({
     value: z.string().optional(),
     key: z.string().optional(),
     deltaY: z.number().optional(),
+    lowBandwidth: z.boolean().optional(),
+    quality: z.number().int().min(15).max(90).optional(),
   }),
   output: browserPageStateOutputSchema,
 });

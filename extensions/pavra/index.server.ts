@@ -285,6 +285,8 @@ export default function contribute(server: PluginServerContext) {
       operation: input.operation,
       policy: input.policy,
       payload: input.payload,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     });
     return { result };
   });
@@ -293,6 +295,8 @@ export default function contribute(server: PluginServerContext) {
       assistantId: input.assistantId,
       homeDir: memberHome(input),
       policy: input.policy,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     }),
   );
   server.handle(memberBrowserAction, (input) =>
@@ -308,6 +312,8 @@ export default function contribute(server: PluginServerContext) {
       value: input.value,
       key: input.key,
       deltaY: input.deltaY,
+      lowBandwidth: input.lowBandwidth,
+      quality: input.quality,
     }),
   );
   server.handle(memberRespond, (input) => relay.respond(input.callId, input.result));
