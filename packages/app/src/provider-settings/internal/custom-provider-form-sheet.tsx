@@ -155,29 +155,21 @@ function resolveModelRowError(
   }
 }
 
-function OpenCustomProviderFormSheet({
-  serverId,
+/**
+ * Standalone body fields of the custom provider form, shared by the modal sheet
+ * and the UI showcase so both render identical live controls.
+ */
+export function CustomProviderFormFields({
   mode,
-  providerId,
-  existingConfig,
-  existingProviderIds,
-  visible,
-  onClose,
-  onSaved,
-  frame,
-}: CustomProviderFormSheetProps) {
+  state,
+  model,
+}: {
+  mode: "create" | "edit";
+  state: CustomProviderFormState;
+  model: CustomProviderFormModel;
+}) {
   const { t } = useTranslation();
   const compact = useIsCompactFormFactor();
-  const { saveCustomProvider } = useProviderConfigActions(serverId);
-  const [model] = useState(() =>
-    openCustomProviderForm({
-      mode,
-      providerId,
-      existingConfig,
-      existingProviderIds,
-    }),
-  );
-  const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
   const presetOptions = useMemo<SegmentedControlOption<CustomProviderPresetId>[]>(
     () => [
@@ -246,117 +238,12 @@ function OpenCustomProviderFormSheet({
     [model],
   );
 
-  const handleClose = useCallback(() => {
-    if (state.isSubmitting) return;
-    onClose();
-  }, [onClose, state.isSubmitting]);
-
-  const handleSubmit = useCallback(async () => {
-    model.markSubmitAttempted();
-    const submission = model.buildSubmission();
-    if (!submission) return;
-    if (!submission.hasChanges) {
-      onClose();
-      return;
-    }
-    model.setSubmitError(null);
-    model.setSubmitting(true);
-    try {
-      await saveCustomProvider(submission.providerId, submission.patch);
-      onSaved(submission.providerId);
-    } catch (error) {
-      model.setSubmitError(toErrorMessage(error));
-    } finally {
-      model.setSubmitting(false);
-    }
-  }, [model, onClose, onSaved, saveCustomProvider]);
-
-  const handleSubmitPress = useCallback(() => {
-    void handleSubmit();
-  }, [handleSubmit]);
-
-  const editSubtitle = useMemo(() => {
-    if (mode !== "edit") return undefined;
-    const baseLabel = formatCustomProviderExtendsLabel(state.extends, t);
-    return (
-      <SheetHeaderSubtitle
-        text={t("settings.providers.custom.editSubtitle", {
-          id: state.id,
-          base: baseLabel,
-        })}
-      />
-    );
-  }, [mode, state.extends, state.id, t]);
-
-  const header = useMemo<SheetHeader>(
-    () => ({
-      title:
-        mode === "edit"
-          ? t("settings.providers.custom.editTitle")
-          : t("settings.providers.custom.createTitle"),
-      subtitle: editSubtitle,
-      back: frame?.returns
-        ? {
-            onPress: handleClose,
-            accessibilityLabel: t("common.actions.back"),
-          }
-        : undefined,
-    }),
-    [editSubtitle, frame?.returns, handleClose, mode, t],
-  );
-
-  const submitLabel = useMemo(() => {
-    if (state.isSubmitting) {
-      return t("settings.providers.custom.saving");
-    }
-    return mode === "edit"
-      ? t("settings.providers.custom.saveChanges")
-      : t("settings.providers.custom.createSubmit");
-  }, [mode, state.isSubmitting, t]);
-
-  const footer = useMemo(
-    () => (
-      <View style={styles.footer}>
-        <Button
-          style={styles.footerButton}
-          variant="secondary"
-          onPress={handleClose}
-          disabled={state.isSubmitting}
-          testID="custom-provider-cancel"
-        >
-          {t("common.actions.cancel")}
-        </Button>
-        <Button
-          style={styles.footerButton}
-          variant="default"
-          onPress={handleSubmitPress}
-          disabled={!state.canSubmit}
-          loading={state.isSubmitting}
-          testID="custom-provider-submit"
-        >
-          {submitLabel}
-        </Button>
-      </View>
-    ),
-    [handleClose, handleSubmitPress, state.canSubmit, state.isSubmitting, submitLabel, t],
-  );
-
   const idErrorText = resolveIdError(state.visibleErrors.idError, t);
   const labelErrorText = resolveLabelError(state.visibleErrors.labelError, t);
   const commandErrorText = resolveCommandError(state.visibleErrors.commandError, t);
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      visible={visible}
-      onClose={handleClose}
-      showCloseButton={!frame?.returns}
-      footer={footer}
-      desktopMaxWidth={frame?.desktopMaxWidth ?? 540}
-      desktopHeight={frame?.desktopHeight}
-      snapPoints={frame?.snapPoints ?? DEFAULT_SNAP_POINTS}
-      testID="custom-provider-form-sheet"
-    >
+    <>
       {mode === "create" ? (
         <CreateIdentityFields
           state={state}
@@ -468,6 +355,141 @@ function OpenCustomProviderFormSheet({
           testID="custom-provider-submit-error"
         />
       ) : null}
+    </>
+  );
+}
+
+function OpenCustomProviderFormSheet({
+  serverId,
+  mode,
+  providerId,
+  existingConfig,
+  existingProviderIds,
+  visible,
+  onClose,
+  onSaved,
+  frame,
+}: CustomProviderFormSheetProps) {
+  const { t } = useTranslation();
+  const { saveCustomProvider } = useProviderConfigActions(serverId);
+  const [model] = useState(() =>
+    openCustomProviderForm({
+      mode,
+      providerId,
+      existingConfig,
+      existingProviderIds,
+    }),
+  );
+  const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+
+  const handleClose = useCallback(() => {
+    if (state.isSubmitting) return;
+    onClose();
+  }, [onClose, state.isSubmitting]);
+
+  const handleSubmit = useCallback(async () => {
+    model.markSubmitAttempted();
+    const submission = model.buildSubmission();
+    if (!submission) return;
+    if (!submission.hasChanges) {
+      onClose();
+      return;
+    }
+    model.setSubmitError(null);
+    model.setSubmitting(true);
+    try {
+      await saveCustomProvider(submission.providerId, submission.patch);
+      onSaved(submission.providerId);
+    } catch (error) {
+      model.setSubmitError(toErrorMessage(error));
+    } finally {
+      model.setSubmitting(false);
+    }
+  }, [model, onClose, onSaved, saveCustomProvider]);
+
+  const handleSubmitPress = useCallback(() => {
+    void handleSubmit();
+  }, [handleSubmit]);
+
+  const editSubtitle = useMemo(() => {
+    if (mode !== "edit") return undefined;
+    const baseLabel = formatCustomProviderExtendsLabel(state.extends, t);
+    return (
+      <SheetHeaderSubtitle
+        text={t("settings.providers.custom.editSubtitle", {
+          id: state.id,
+          base: baseLabel,
+        })}
+      />
+    );
+  }, [mode, state.extends, state.id, t]);
+
+  const header = useMemo<SheetHeader>(
+    () => ({
+      title:
+        mode === "edit"
+          ? t("settings.providers.custom.editTitle")
+          : t("settings.providers.custom.createTitle"),
+      subtitle: editSubtitle,
+      back: frame?.returns
+        ? {
+            onPress: handleClose,
+            accessibilityLabel: t("common.actions.back"),
+          }
+        : undefined,
+    }),
+    [editSubtitle, frame?.returns, handleClose, mode, t],
+  );
+
+  const submitLabel = useMemo(() => {
+    if (state.isSubmitting) {
+      return t("settings.providers.custom.saving");
+    }
+    return mode === "edit"
+      ? t("settings.providers.custom.saveChanges")
+      : t("settings.providers.custom.createSubmit");
+  }, [mode, state.isSubmitting, t]);
+
+  const footer = useMemo(
+    () => (
+      <View style={styles.footer}>
+        <Button
+          style={styles.footerButton}
+          variant="secondary"
+          onPress={handleClose}
+          disabled={state.isSubmitting}
+          testID="custom-provider-cancel"
+        >
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          style={styles.footerButton}
+          variant="default"
+          onPress={handleSubmitPress}
+          disabled={!state.canSubmit}
+          loading={state.isSubmitting}
+          testID="custom-provider-submit"
+        >
+          {submitLabel}
+        </Button>
+      </View>
+    ),
+    [handleClose, handleSubmitPress, state.canSubmit, state.isSubmitting, submitLabel, t],
+  );
+
+  return (
+    <AdaptiveModalSheet
+      header={header}
+      visible={visible}
+      onClose={handleClose}
+      showCloseButton={!frame?.returns}
+      footer={footer}
+      desktopMaxWidth={frame?.desktopMaxWidth ?? 540}
+      desktopHeight={frame?.desktopHeight}
+      snapPoints={frame?.snapPoints ?? DEFAULT_SNAP_POINTS}
+      testID="custom-provider-form-sheet"
+    >
+      <CustomProviderFormFields mode={mode} state={state} model={model} />
     </AdaptiveModalSheet>
   );
 }

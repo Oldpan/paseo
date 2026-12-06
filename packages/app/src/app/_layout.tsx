@@ -158,6 +158,8 @@ import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 import { IS_PAVRA } from "@/pavra/build";
 import { usePavraView } from "@/pavra/store";
+import { readUiShowcaseEmbedConfig } from "@/pavra/ui-showcase/embed-mode";
+import { UiShowcaseEmbedRoot } from "@/pavra/ui-showcase/embed-root";
 
 polyfillCrypto();
 
@@ -951,6 +953,7 @@ function RootStack() {
         <Stack.Screen name="schedules" />
       </Stack.Protected>
       <Stack.Screen name="h/[serverId]" />
+      <Stack.Screen name="ui-showcase" />
       <Stack.Screen name="settings/device-hosts/[serverId]" />
       <Stack.Screen name="settings/hosts/[serverId]/index" />
       <Stack.Screen name="settings/hosts/[serverId]/[hostSection]" />
@@ -1068,15 +1071,21 @@ function RootAppTree() {
 }
 
 export default function RootLayout() {
+  const embedConfig = useMemo(() => readUiShowcaseEmbedConfig(), []);
   useEffect(() => installWebScrollbarStyles(), []);
   useEffect(() => {
+    if (embedConfig) return;
     const subscription = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active") {
         void flushDraftPersistStorage();
       }
     });
     return () => subscription.remove();
-  }, []);
+  }, [embedConfig]);
+
+  if (embedConfig) {
+    return <UiShowcaseEmbedRoot config={embedConfig} />;
+  }
 
   return <RootAppTree />;
 }
