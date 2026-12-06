@@ -14,16 +14,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import {
-  Text,
-  View,
-  type PressableStateCallbackType,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { View, type StyleProp, type ViewStyle } from "react-native";
 import { FadeIn, FadeOut } from "react-native-reanimated";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Quote } from "lucide-react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { TextQuote } from "lucide-react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   computePosition,
@@ -32,11 +26,10 @@ import {
   type Rect,
   type SurfacePosition,
 } from "@/components/ui/anchor";
+import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 
@@ -63,10 +56,6 @@ const SELECTION_PILL_OFFSET = 8;
 const SAME_LINE_TOP_EPSILON = 6;
 const PILL_FADE_IN = FadeIn.duration(80);
 const PILL_FADE_OUT = FadeOut.duration(80);
-
-const ThemedQuote = withUnistyles(Quote);
-const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function preventMouseDown(event: MouseEvent<HTMLDivElement>) {
   // Keep the browser's text selection intact until the button's onPress runs.
@@ -240,29 +229,6 @@ export function useReadAssistantSelection(): AssistantSelectionReader {
   return useContext(AssistantSelectionReaderContext);
 }
 
-function SelectionQuotePillContent({ hovered }: { hovered: boolean }) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <ThemedQuote
-        size={ICON_SIZE.sm}
-        uniProps={hovered ? foregroundColorMapping : foregroundMutedColorMapping}
-      />
-      <Text style={styles.pillLabel}>{t("message.actions.quoteSelection")}</Text>
-    </>
-  );
-}
-
-function renderPillButtonChildren({
-  hovered = false,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return <SelectionQuotePillContent hovered={hovered} />;
-}
-
-function pillButtonStyle({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.pillButton, hovered ? styles.pillButtonHovered : null];
-}
-
 interface SelectionQuotePillProps {
   selection: AssistantSelectionSnapshot;
   onQuote: (text: string) => void;
@@ -361,16 +327,16 @@ function SelectionQuotePill({
             frameStyle={frame.surface}
           >
             <div onMouseDown={preventMouseDown} style={DISPLAY_CONTENTS}>
-              <PressHighlight
-                accessibilityRole="button"
+              <Button
+                variant="ghost"
+                size="sm"
+                leftIcon={TextQuote}
                 accessibilityLabel={t("message.actions.quoteSelectionAccessibility")}
                 testID="assistant-selection-quote-pill"
                 onPress={handlePress}
-                highlightStyle={styles.pillButtonHighlight}
-                style={pillButtonStyle}
               >
-                {renderPillButtonChildren}
-              </PressHighlight>
+                {t("message.actions.quoteSelection")}
+              </Button>
             </div>
           </FloatingSurface>
         </View>
@@ -528,7 +494,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillSurface: {
     backgroundColor: theme.colors.popover,
-    borderWidth: Math.max(theme.borderWidth[1], theme.chrome.controlBorderWidth),
+    borderWidth: theme.borderWidth[1],
     borderColor:
       theme.chrome.controlBorderWidth > 0
         ? theme.chrome.controlBorderColor
@@ -537,28 +503,5 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     ...theme.shadow.md,
     ...theme.chrome.controlShadow,
-  },
-  pillButton: {
-    minHeight: 28,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[1.5],
-    paddingVertical: theme.spacing[1],
-    paddingHorizontal: theme.spacing[3],
-    backgroundColor: "transparent",
-    cursor: "pointer",
-  },
-  pillButtonHovered: {
-    backgroundColor: theme.colors.interactionHighlight,
-  },
-  pillButtonHighlight: {
-    backgroundColor: theme.colors.interactionHighlight,
-  },
-  pillLabel: {
-    fontFamily: theme.fontFamily.ui,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.popoverForeground,
   },
 }));

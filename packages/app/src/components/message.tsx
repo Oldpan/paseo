@@ -71,8 +71,8 @@ import {
   Info,
   MicVocal,
   Plus,
-  Quote,
   Scissors,
+  TextQuote,
   TriangleAlertIcon,
   XCircle,
 } from "lucide-react-native";
@@ -150,7 +150,7 @@ function useDisableOuterSpacing(disableOuterSpacing: boolean | undefined) {
 }
 
 const ThemedMicVocal = withUnistyles(MicVocal);
-const ThemedQuote = withUnistyles(Quote);
+const ThemedTextQuote = withUnistyles(TextQuote);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
@@ -1020,7 +1020,7 @@ export const TurnCopyButton = memo(function TurnCopyButton({
 });
 
 const turnQuoteButtonStylesheet = StyleSheet.create((theme) => ({
-  // Matches TurnCopyButton / AssistantForkMenu / TurnMetricsButton geometry inside the 24px row.
+  // Matches TurnCopyButton / AssistantForkMenu / TurnMetricsButton geometry and hover language.
   trigger: {
     alignSelf: "center",
     padding: theme.spacing[1],
@@ -1028,33 +1028,15 @@ const turnQuoteButtonStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  triggerHovered: {
-    backgroundColor: theme.colors.interactionHighlight,
-  },
-  triggerPressed: {
-    backgroundColor: theme.colors.interactionHighlight,
-  },
   tooltipText: {
     color: theme.colors.popoverForeground,
     fontSize: theme.fontSize.sm,
   },
 }));
 
-function turnQuoteButtonStyle({
-  hovered = false,
-}: {
-  pressed: boolean;
-  hovered?: boolean;
-}): StyleProp<ViewStyle> {
-  return [
-    turnQuoteButtonStylesheet.trigger,
-    hovered ? turnQuoteButtonStylesheet.triggerHovered : null,
-  ];
-}
-
 function renderTurnQuoteIcon({ hovered = false }: { pressed: boolean; hovered?: boolean }) {
   return (
-    <ThemedQuote
+    <ThemedTextQuote
       size={ICON_SIZE.sm}
       uniProps={hovered ? foregroundColorMapping : foregroundMutedColorMapping}
     />
@@ -1134,8 +1116,7 @@ export const TurnQuoteButton = memo(function TurnQuoteButton({
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
           onPress={handlePress}
-          highlightStyle={turnQuoteButtonStylesheet.triggerPressed}
-          style={turnQuoteButtonStyle}
+          style={turnQuoteButtonStylesheet.trigger}
           accessibilityRole="button"
           accessibilityLabel={label}
           testID="turn-quote-button"
