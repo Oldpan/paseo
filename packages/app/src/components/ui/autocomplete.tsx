@@ -11,14 +11,19 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
+  Bot,
   CircleAlert,
+  Cpu,
   File,
   Folder,
+  ListTodo,
+  MessageSquare,
   Puzzle,
   RotateCw,
   Sparkles,
   SquarePen,
   SquareSlash,
+  User,
 } from "lucide-react-native";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -37,7 +42,12 @@ export type AutocompleteOptionIcon =
   | "archive"
   | "new-draft"
   | "file"
-  | "directory";
+  | "directory"
+  | "member"
+  | "assistant"
+  | "session"
+  | "task"
+  | "model";
 
 export interface AutocompleteOption {
   id: string;
@@ -47,6 +57,8 @@ export interface AutocompleteOption {
   labelMatches?: readonly MatchRange[];
   argumentHint?: string;
   description?: string;
+  /** Render `description` in monospace when it holds an identifier such as a model ID. */
+  descriptionMono?: boolean;
   /** Where the option comes from, when that is not the provider itself: `Skill`, `Paseo`, a plugin. */
   tag?: string;
 }
@@ -73,6 +85,11 @@ const ROW_ICONS = {
   "new-draft": withUnistyles(SquarePen, mutedIconColorMapping),
   file: withUnistyles(File, mutedIconColorMapping),
   directory: withUnistyles(Folder, mutedIconColorMapping),
+  member: withUnistyles(Bot, mutedIconColorMapping),
+  assistant: withUnistyles(User, mutedIconColorMapping),
+  session: withUnistyles(MessageSquare, mutedIconColorMapping),
+  task: withUnistyles(ListTodo, mutedIconColorMapping),
+  model: withUnistyles(Cpu, mutedIconColorMapping),
 } satisfies Record<AutocompleteOptionIcon, unknown>;
 const ErrorIcon = withUnistyles(CircleAlert, mutedIconColorMapping);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, mutedIconColorMapping);
@@ -119,6 +136,8 @@ const AutocompleteRow = memo(function AutocompleteRow({
     [isSelected],
   );
 
+  const hasSecondaryText = Boolean(argumentHint || description);
+
   return (
     <Pressable
       onPress={handlePress}
@@ -132,7 +151,7 @@ const AutocompleteRow = memo(function AutocompleteRow({
       <HighlightedText
         text={label}
         ranges={labelMatches}
-        style={styles.itemLabel}
+        style={hasSecondaryText ? styles.itemLabel : [styles.itemLabel, styles.itemLabelExpanded]}
         numberOfLines={1}
       />
       {argumentHint ? (
@@ -140,10 +159,23 @@ const AutocompleteRow = memo(function AutocompleteRow({
           {argumentHint}
         </Text>
       ) : null}
-      <Text style={styles.itemDescription} numberOfLines={1}>
-        {description ?? ""}
-      </Text>
-      {option.tag ? <StatusBadge label={option.tag} size="xs" /> : null}
+      {hasSecondaryText ? (
+        <Text
+          style={
+            option.descriptionMono
+              ? [styles.itemDescription, styles.itemDescriptionMono]
+              : styles.itemDescription
+          }
+          numberOfLines={1}
+        >
+          {description ?? ""}
+        </Text>
+      ) : null}
+      {option.tag ? (
+        <View style={styles.itemTag}>
+          <StatusBadge label={option.tag} size="xs" />
+        </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -375,10 +407,14 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minHeight: 46,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor:
+      theme.chrome.controlBorderWidth > 0
+        ? theme.chrome.controlBorderColor
+        : theme.colors.borderAccent,
     borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
     ...theme.shadow.md,
+    ...theme.chrome.controlShadow,
   },
   scrollView: {
     flexGrow: 0,
@@ -392,8 +428,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     minHeight: ROW_MIN_HEIGHT,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+    marginHorizontal: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
   },
   itemActive: {
     backgroundColor: theme.colors.surface2,
@@ -402,13 +440,19 @@ const styles = StyleSheet.create((theme: Theme) => ({
     width: 16,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   itemLabel: {
-    flexShrink: 0,
+    flexShrink: 1,
     maxWidth: "60%",
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  itemLabelExpanded: {
+    flex: 1,
+    minWidth: 0,
+    maxWidth: "100%",
   },
   itemArgumentHint: {
     flexShrink: 0,
@@ -422,6 +466,12 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  itemDescriptionMono: {
+    fontFamily: theme.fontFamily.mono,
+  },
+  itemTag: {
+    flexShrink: 0,
   },
   statusRow: {
     flexDirection: "row",
