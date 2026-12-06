@@ -1,6 +1,6 @@
 # Pavra 例行（Routines）与 Playbook
 
-状态：T0、T1、T2 已实现并在双机（Spark `srv_tGAs1l4XHjbH` + Mac `srv_khQ9DQI8Ym0h`）实测通过（`b1c6acbcb`、`5b8cbaa58`）；7 天连续运行验收进行中。建立在 [Chat 协调](pavra-chat.md) 的账本、持久聊天会话与助手机器归属之上；在路线图里的位置见 [交付顺序](pavra-roadmap.md#交付顺序)。
+状态：T0、T1、T2 已实现并在双机（Spark `[SERVER_ID_SPARK]` + Mac `[SERVER_ID_MAC]`）实测通过（`b1c6acbcb`、`5b8cbaa58`）；7 天连续运行验收进行中。建立在 [Chat 协调](pavra-chat.md) 的账本、持久聊天会话与助手机器归属之上；在路线图里的位置见 [交付顺序](pavra-roadmap.md#交付顺序)。
 
 ## 目标
 

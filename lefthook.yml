@@ -12,3 +12,5 @@ pre-commit:
       run: npm run lint -- {staged_files}
     - name: typecheck
       run: npm run typecheck
+    - name: secret-scan
+      run: sh -c 'if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --staged --verbose; else echo "gitleaks not installed, skipping secret-scan"; fi'
