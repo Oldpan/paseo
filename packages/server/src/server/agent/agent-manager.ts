@@ -16,7 +16,7 @@ import { applyRecordPatch } from "../record-patch.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -136,8 +136,10 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
+import { GitCheckpointStore } from "./rewind/git-checkpoint-store.js";
 import {
   invokeRewindCapability,
+  RewindCapabilityError,
   RewindOutcomeUnknownError,
   type RewindMode,
 } from "./rewind/rewind.js";
@@ -168,6 +170,7 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
+import { isSameOrDescendantPath } from "../path-utils.js";
 import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
@@ -190,6 +193,48 @@ type TimeoutResult = "completed" | "timed_out";
 
 /** How settling an open rewind ended: nothing open, retired, abandoned unchanged, or still open. */
 type RewindSettlement = "none" | "retired" | "abandoned" | "open";
+
+function hasNativeRewindConversation(session: AgentSession): boolean {
+  return (
+    session.capabilities.supportsRewindConversation === true &&
+    typeof session.revertConversation === "function"
+  );
+}
+
+function hasNativeRewindFiles(session: AgentSession): boolean {
+  return (
+    session.capabilities.supportsRewindFiles === true && typeof session.revertFiles === "function"
+  );
+}
+
+function hasNativeRewindBoth(session: AgentSession): boolean {
+  return (
+    session.capabilities.supportsRewindBoth === true && typeof session.revertBoth === "function"
+  );
+}
+
+function projectCapabilitiesWithGitCheckpoints(
+  capabilities: AgentCapabilityFlags,
+  canUseGitCheckpoints: boolean,
+): AgentCapabilityFlags {
+  if (!canUseGitCheckpoints) {
+    return capabilities;
+  }
+  return {
+    ...capabilities,
+    supportsRewindFiles: true,
+    supportsRewindBoth:
+      capabilities.supportsRewindBoth === true || capabilities.supportsRewindConversation === true,
+  };
+}
+
+async function canonicalizeDirectoryPath(dirPath: string): Promise<string> {
+  try {
+    return await realpath(dirPath);
+  } catch {
+    return resolve(dirPath);
+  }
+}
 
 function submittedPromptText(prompt: AgentPromptInput): string {
   if (typeof prompt === "string") {
@@ -569,6 +614,7 @@ export interface AgentManagerOptions {
   onAgentAttention?: AgentAttentionCallback;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
+  gitCheckpointStore?: GitCheckpointStore;
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
   mcpAuthToken?: string;
@@ -1239,6 +1285,7 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timeline: AgentTimeline;
+  private readonly gitCheckpointStore: GitCheckpointStore;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
    * Provider children each parent's current runtime reported running. A stored descriptor's status
@@ -1320,6 +1367,8 @@ export class AgentManager {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
+    this.gitCheckpointStore =
+      options.gitCheckpointStore ?? new GitCheckpointStore({ logger: this.logger });
     this.rescueTimeouts = {
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
@@ -4737,6 +4786,7 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
+      await this.maybeCaptureGitCheckpointBeforeTurn(agent, pendingRun, options);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
@@ -5731,6 +5781,198 @@ export class AgentManager {
     return iterator.done ? null : iterator.value;
   }
 
+  async hasOtherActiveAgentInRepo(agentId: string, cwd: string): Promise<boolean> {
+    const otherActiveAgents = Array.from(this.agents.values()).filter(
+      (other) =>
+        other.id !== agentId &&
+        (this.hasInFlightRun(other.id) ||
+          Boolean(other.activeTurnId) ||
+          (this.runningProviderSubagents.get(other.id)?.size ?? 0) > 0),
+    );
+    if (otherActiveAgents.length === 0) {
+      return false;
+    }
+
+    const targetRepoRoot = await this.gitCheckpointStore.resolveRepoRoot(cwd);
+    const targetDir = await canonicalizeDirectoryPath(cwd);
+    const targetScope = targetRepoRoot ?? targetDir;
+
+    for (const other of otherActiveAgents) {
+      const otherRepoRoot = await this.gitCheckpointStore.resolveRepoRoot(other.cwd);
+      if (targetRepoRoot && otherRepoRoot && targetRepoRoot === otherRepoRoot) {
+        return true;
+      }
+      const otherDir = await canonicalizeDirectoryPath(other.cwd);
+      const otherScope = otherRepoRoot ?? otherDir;
+      if (
+        isSameOrDescendantPath(targetScope, otherScope) ||
+        isSameOrDescendantPath(otherScope, targetScope) ||
+        isSameOrDescendantPath(targetDir, otherDir) ||
+        isSameOrDescendantPath(otherDir, targetDir)
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private async maybeCaptureGitCheckpointBeforeTurn(
+    agent: ActiveManagedAgent,
+    pendingRun: PendingForegroundRun,
+    options?: AgentPromptSubmissionOptions,
+  ): Promise<void> {
+    if (
+      agent.internal ||
+      agent.session.capabilities.supportsRewindFiles === true ||
+      !options?.clientMessageId
+    ) {
+      return;
+    }
+    const messageId = options.clientMessageId;
+    try {
+      const capture = await this.gitCheckpointStore.captureBeforeTurn({
+        agentId: agent.id,
+        messageId,
+        cwd: agent.cwd,
+      });
+      if (capture.captured) {
+        agent.capabilities = projectCapabilitiesWithGitCheckpoints(
+          agent.session.capabilities,
+          true,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: agent.id, messageId, cwd: agent.cwd },
+        "Failed to capture Git checkpoint before turn",
+      );
+    }
+    if (pendingRun.settled) {
+      this.clearPendingSubmittedPrompt(options);
+      throw new Error(`Agent ${agent.id} run was canceled before its turn started`);
+    }
+  }
+
+  private async resolveGitCheckpointRewindPlan(
+    agent: ActiveManagedAgent,
+    mode: RewindMode,
+  ): Promise<boolean> {
+    if (mode === "conversation") {
+      return false;
+    }
+    if (mode === "files" && hasNativeRewindFiles(agent.session)) {
+      return false;
+    }
+    if (mode === "both" && hasNativeRewindBoth(agent.session)) {
+      return false;
+    }
+    if (mode === "both" && !hasNativeRewindConversation(agent.session)) {
+      throw new RewindCapabilityError("both");
+    }
+    const isGitWorktree = await this.gitCheckpointStore.isGitWorktree(agent.cwd, {
+      bypassCache: true,
+    });
+    if (!isGitWorktree) {
+      throw new RewindCapabilityError(mode);
+    }
+    return true;
+  }
+
+  private async assertGitCheckpointRewindReady(
+    agent: ActiveManagedAgent,
+    messageId: string,
+  ): Promise<void> {
+    await this.assertNoOtherActiveAgentInRepo(agent.id, agent.cwd, null);
+    const hasCheckpoint = await this.gitCheckpointStore.hasCheckpoint({
+      agentId: agent.id,
+      messageId,
+      cwd: agent.cwd,
+    });
+    if (!hasCheckpoint) {
+      throw new RewindNotAppliedError("No file checkpoint found for this message");
+    }
+  }
+
+  private async assertNoOtherActiveAgentInRepo(
+    agentId: string,
+    cwd: string,
+    intent: TimelineRewindIntent | null,
+  ): Promise<void> {
+    if (!(await this.hasOtherActiveAgentInRepo(agentId, cwd))) {
+      return;
+    }
+    if (intent) {
+      await this.timeline.abandonRewind({ agentId }, intent.id);
+    }
+    throw new RewindNotAppliedError(
+      "Cannot rewind files while another active agent is running in the same repository",
+    );
+  }
+
+  private async restoreGitCheckpointForAgent(
+    agent: ActiveManagedAgent,
+    messageId: string,
+  ): Promise<void> {
+    await this.gitCheckpointStore.restore({
+      agentId: agent.id,
+      messageId,
+      cwd: agent.cwd,
+    });
+    this.onWorkspaceStateMayHaveChanged?.({ cwd: agent.cwd });
+  }
+
+  private async executeRewindUnderLock(params: {
+    agent: ActiveManagedAgent;
+    intent: TimelineRewindIntent | null;
+    messageId: string;
+    providerMessageId: string;
+    mode: RewindMode;
+    useGitCheckpointRestore: boolean;
+  }): Promise<"retired" | "unreported"> {
+    const { agent, intent, messageId, providerMessageId, mode, useGitCheckpointRestore } = params;
+    if (useGitCheckpointRestore) {
+      await this.assertNoOtherActiveAgentInRepo(agent.id, agent.cwd, intent);
+    }
+    if (intent) {
+      const conversationMode: RewindMode = useGitCheckpointRestore ? "conversation" : mode;
+      const outcome = await this.rewindConversation(agent, intent, {
+        providerMessageId,
+        mode: conversationMode,
+      });
+      if (useGitCheckpointRestore && outcome === "retired") {
+        await this.restoreGitCheckpointForAgent(agent, messageId);
+      }
+      return outcome;
+    }
+    if (useGitCheckpointRestore) {
+      await this.restoreGitCheckpointForAgent(agent, messageId);
+      await this.persistRewoundSession(agent);
+      return "retired";
+    }
+    await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
+    await this.persistRewoundSession(agent);
+    return "retired";
+  }
+
+  private async restoreGitCheckpointAfterUnreportedRewind(
+    agent: ActiveManagedAgent,
+    messageId: string,
+  ): Promise<void> {
+    const restoreLock = this.hasInFlightRun(agent.id) ? null : this.runs.createPendingRun(agent.id);
+    if (!restoreLock) {
+      throw new RewindNotAppliedError(
+        "Cannot restore file checkpoint because a new turn already started",
+      );
+    }
+    try {
+      await this.assertNoOtherActiveAgentInRepo(agent.id, agent.cwd, null);
+      await this.restoreGitCheckpointForAgent(agent, messageId);
+    } finally {
+      this.runs.settleForegroundRun(agent.id, restoreLock.token);
+    }
+  }
+
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
@@ -5740,15 +5982,20 @@ export class AgentManager {
     // the rewind holds the run from its call, so no prompt starts while it reads the history.
     const heldFromCall = this.hasInFlightRun(agentId) ? null : this.runs.createPendingRun(agentId);
     const scope: TimelineScope = { agentId };
-    let providerMessageId: string;
+    let providerMessageId = messageId;
+    let useGitCheckpointRestore = false;
     // Opening the rewind checks its target is active, before a running turn is canceled for it.
     let intent: TimelineRewindIntent | null = null;
     try {
       await this.reconcilePendingProviderSwitch(agentId);
       agent = this.requireSessionAgent(agentId);
+      useGitCheckpointRestore = await this.resolveGitCheckpointRewindPlan(agent, mode);
       if (mode !== "files") await this.settleOpenRewind(agent, { judge: false });
       else await this.timeline.assertRewindTargetInActiveSegment(scope, messageId);
-      providerMessageId = await this.resolveRewindTarget(agentId, messageId);
+      if (useGitCheckpointRestore) await this.assertGitCheckpointRewindReady(agent, messageId);
+      if (!useGitCheckpointRestore || mode === "both") {
+        providerMessageId = await this.resolveRewindTarget(agentId, messageId);
+      }
       if (mode !== "files") intent = await this.timeline.beginRewind(scope, messageId);
       if (!heldFromCall) await this.cancelAgentRunBefore(agentId, "rewind");
     } catch (error) {
@@ -5760,24 +6007,31 @@ export class AgentManager {
     const lock = heldFromCall ?? this.runs.createPendingRun(agentId);
     try {
       this.logger.info(
-        { agentId, provider: agent.provider, messageId, mode },
+        { agentId, provider: agent.provider, messageId, mode, useGitCheckpointRestore },
         "agent.rewind.start",
       );
       let outcome: "retired" | "unreported" = "retired";
       try {
-        if (intent) {
-          outcome = await this.rewindConversation(agent, intent, { providerMessageId, mode });
-        } else {
-          await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
-          await this.persistRewoundSession(agent);
-        }
+        outcome = await this.executeRewindUnderLock({
+          agent,
+          intent,
+          messageId,
+          providerMessageId,
+          mode,
+          useGitCheckpointRestore,
+        });
       } finally {
         this.runs.settleForegroundRun(agentId, lock.token);
       }
       // Reloading takes the agent's lifecycle lane, so it runs after the rewind releases the run.
-      if (outcome === "unreported") await this.settleUnreportedRewind(agent);
+      if (outcome === "unreported") {
+        await this.settleUnreportedRewind(agent);
+        if (useGitCheckpointRestore) {
+          await this.restoreGitCheckpointAfterUnreportedRewind(agent, messageId);
+        }
+      }
       this.logger.info(
-        { agentId, provider: agent.provider, messageId, mode },
+        { agentId, provider: agent.provider, messageId, mode, useGitCheckpointRestore },
         "agent.rewind.complete",
       );
     } catch (error) {
@@ -6301,10 +6555,16 @@ export class AgentManager {
         options,
       });
 
+      const canUseGitCheckpoints =
+        config.internal !== true &&
+        session.capabilities.supportsRewindFiles !== true &&
+        (await this.gitCheckpointStore.isGitWorktree(config.cwd));
+
       const managed = this.buildManagedAgentForRegister({
         resolvedAgentId,
         session,
         config,
+        canUseGitCheckpoints,
         effectiveOptions: this.openedEffectiveOptions({
           session,
           launchedOptions: options.launchedOptions,
@@ -6562,6 +6822,7 @@ export class AgentManager {
     resolvedAgentId: string;
     session: AgentSession;
     config: AgentSessionConfig;
+    canUseGitCheckpoints: boolean;
     effectiveOptions: ProviderOptions;
     now: Date;
     background: boolean;
@@ -6592,7 +6853,10 @@ export class AgentManager {
       owner: options?.owner,
       launchEnv: options?.launchEnv,
       session,
-      capabilities: session.capabilities,
+      capabilities: projectCapabilitiesWithGitCheckpoints(
+        session.capabilities,
+        params.canUseGitCheckpoints,
+      ),
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,
@@ -6665,9 +6929,18 @@ export class AgentManager {
   }
 
   private async discardRetainedAgentState(agentId: string): Promise<void> {
+    const cwd =
+      this.agents.get(agentId)?.cwd ??
+      (this.registry ? (await this.registry.get(agentId).catch(() => null))?.cwd : undefined);
     const removed = await this.providerSubagents.deleteParent(agentId);
     this.discardRuntimeState(agentId);
     for (const event of removed) this.publishProviderSubagent(event);
+    await this.gitCheckpointStore.cleanupAgent(agentId, cwd).catch((error) => {
+      this.logger.warn(
+        { err: error, agentId, cwd },
+        "Failed to clean up Git checkpoints for deleted agent",
+      );
+    });
   }
 
   /** What a previous session of the agent left in this process; its saved history stays. */
