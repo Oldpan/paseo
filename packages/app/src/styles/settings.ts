@@ -1,5 +1,6 @@
 import { StyleSheet } from "react-native-unistyles";
 import { IS_PAVRA } from "@/pavra/build";
+import { mapLayout, SWITCH_HEIGHT } from "@/components/ui/control-geometry";
 
 export const settingsStyles = StyleSheet.create((theme) => ({
   section: {
@@ -37,6 +38,11 @@ export const settingsStyles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     paddingVertical: IS_PAVRA ? 11 : theme.spacing[4],
     paddingHorizontal: IS_PAVRA ? 14 : theme.spacing[4],
+    // As tall as a row holding a switch, so rows with and without one line up.
+    minHeight: mapLayout(
+      SWITCH_HEIGHT,
+      (height) => height + (IS_PAVRA ? 11 : theme.spacing[4]) * 2,
+    ),
   },
   rowBorder: {
     borderTopWidth: 1,

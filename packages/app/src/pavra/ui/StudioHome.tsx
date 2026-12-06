@@ -4,7 +4,7 @@ import { useCallback, useState, type ComponentType, type ReactNode } from "react
 import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import { PairDeviceModal } from "@/desktop/components/pair-device-modal";
+import { PairDeviceModal } from "@/devices/pair-device-modal";
 import { useImportSession } from "@/hooks/use-import-session";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";

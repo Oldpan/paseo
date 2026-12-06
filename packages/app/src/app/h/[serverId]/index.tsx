@@ -27,16 +27,20 @@ export default function HostIndexRoute() {
 
   if (IS_PAVRA) return <Redirect href="/pavra" />;
 
+  // The loading screen stays up until the target route paints; a redirect alone renders nothing.
   return (
-    <Redirect
-      href={resolveHostIndexRoute({
-        serverId,
-        workspaceSelection,
-        workspaceSelectionStatus: resolveWorkspaceSelectionStatus({
-          hasHydratedWorkspaces,
-          workspaceExists: workspaceSelectionExists,
-        }),
-      })}
-    />
+    <>
+      <StartupSplashScreen />
+      <Redirect
+        href={resolveHostIndexRoute({
+          serverId,
+          workspaceSelection,
+          workspaceSelectionStatus: resolveWorkspaceSelectionStatus({
+            hasHydratedWorkspaces,
+            workspaceExists: workspaceSelectionExists,
+          }),
+        })}
+      />
+    </>
   );
 }

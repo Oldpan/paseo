@@ -131,7 +131,7 @@ export function useGlobalSearchShortcut(onToggle: () => void, enabled = true): v
     if (!enabled) return undefined;
     const unsubscribeStore = useKeyboardShortcutsStore.subscribe((state, prevState) => {
       if (state.commandCenterOpen && !prevState.commandCenterOpen) {
-        useKeyboardShortcutsStore.getState().setCommandCenterOpen(false, null);
+        useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
         onToggleRef.current();
       }
     });

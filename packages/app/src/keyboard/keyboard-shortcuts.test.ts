@@ -10,6 +10,8 @@ import {
   getBindingIdForAction,
   getDefaultKeysForAction,
   getWorkspaceIndexJumpModifierKey,
+  getWorkspaceSwitcherCycleKey,
+  getWorkspaceSwitcherReleaseModifier,
   parseBindingChord,
   resolveKeyboardShortcut,
   resolveShortcutKeysForAction,
@@ -227,6 +229,20 @@ describe("keyboard-shortcuts", () => {
       payload: { delta: 1 },
     },
     {
+      name: "matches tab relative navigation on macOS desktop via Cmd+Shift+[",
+      event: { key: "{", code: "BracketLeft", metaKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "workspace.tab.navigate.relative",
+      payload: { delta: -1 },
+    },
+    {
+      name: "matches tab relative navigation on macOS desktop via Cmd+Shift+]",
+      event: { key: "}", code: "BracketRight", metaKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      action: "workspace.tab.navigate.relative",
+      payload: { delta: 1 },
+    },
+    {
       name: "matches Mod+T to open new tab",
       event: { key: "t", code: "KeyT", metaKey: true },
       context: { isMac: true },
@@ -322,6 +338,27 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: true, focusScope: "message-input" },
       action: "message-input.action",
       payload: { kind: "dictation-toggle" },
+    },
+    {
+      name: "toggles the model picker from the composer",
+      event: { key: "/", code: "Slash", metaKey: true },
+      context: { isMac: true, focusScope: "message-input" },
+      action: "message-input.action",
+      payload: { kind: "model-toggle" },
+    },
+    {
+      name: "toggles the model picker while its search field has focus",
+      event: { key: "/", code: "Slash", metaKey: true },
+      context: { isMac: true, focusScope: "editable" },
+      action: "message-input.action",
+      payload: { kind: "model-toggle" },
+    },
+    {
+      name: "cycles effort with the shifted slash character",
+      event: { key: "?", code: "Slash", metaKey: true, shiftKey: true },
+      context: { isMac: true, focusScope: "message-input" },
+      action: "message-input.action",
+      payload: { kind: "effort-cycle" },
     },
     {
       name: "routes Shift+Tab to cycle agent mode from the message input",
@@ -478,6 +515,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not close tab with Ctrl+W on non-mac desktop when terminal is focused",
       event: { key: "w", code: "KeyW", ctrlKey: true },
       context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+    },
+    {
+      name: "does not switch tabs with Alt+Shift+] on mac desktop (Cmd+Shift+] only)",
+      event: { key: "’", code: "BracketRight", altKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
     },
     {
       name: "does not match Ctrl+T on mac (Cmd only)",
@@ -732,6 +774,8 @@ describe("keyboard-shortcut help sections", () => {
         "workspace-pane-split-right": ["mod", "\\"],
         "workspace-pane-close": ["mod", "shift", "W"],
         "cycle-agent-mode": ["shift", "Tab"],
+        "toggle-model-picker": ["mod", "/"],
+        "cycle-effort": ["mod", "shift", "/"],
       },
     },
     {
@@ -1306,6 +1350,17 @@ describe("unassigned shortcuts", () => {
       expect(getBindingIdForAction("workspace-tab-new", desktopNonMac)).toBe(TAB_NEW_BINDING);
     });
 
+    it("advertises Cmd+Shift+brackets for tab navigation on macOS desktop", () => {
+      const desktopMac = { isMac: true, usesDesktopBindings: true };
+
+      expect(getDefaultKeysForAction("workspace-tab-prev", desktopMac)).toEqual([
+        ["mod", "shift", "["],
+      ]);
+      expect(getDefaultKeysForAction("workspace-tab-next", desktopMac)).toEqual([
+        ["mod", "shift", "]"],
+      ]);
+    });
+
     it("still lists the default keys when nothing is overridden", () => {
       const sections = buildKeyboardShortcutHelpSections(desktopNonMac);
 
@@ -1449,5 +1504,114 @@ describe("shortcut capture completion", () => {
     expect(isShortcutCaptureComplete("show-shortcuts", [])).toBe(false);
     expect(isShortcutCaptureComplete("show-shortcuts", ["Ctrl+K"])).toBe(true);
     expect(isShortcutCaptureComplete("show-shortcuts", ["Ctrl+0"])).toBe(true);
+  });
+});
+
+describe("fast workspace switcher shortcuts", () => {
+  it.each([
+    { name: "macOS desktop", context: { isMac: true, usesDesktopBindings: true } },
+    { name: "non-mac desktop", context: { isMac: false, usesDesktopBindings: true } },
+  ])("matches Ctrl+Tab and Ctrl+Shift+Tab across terminal focus on $name", ({ context }) => {
+    for (const focusScope of ["other", "terminal", "message-input", "browser"] as const) {
+      expectShortcutResolution({
+        event: { key: "Tab", code: "Tab", ctrlKey: true },
+        context: { ...context, focusScope },
+        action: "workspace.switcher.cycle",
+        payload: { delta: 1 },
+      });
+      expectShortcutResolution({
+        event: { key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true },
+        context: { ...context, focusScope },
+        action: "workspace.switcher.cycle",
+        payload: { delta: -1 },
+      });
+    }
+    expectNoShortcutResolution({
+      event: { key: "Tab", code: "Tab", metaKey: true },
+      context,
+    });
+    expectNoShortcutResolution({
+      event: { key: "Tab", code: "Tab", altKey: true },
+      context,
+    });
+  });
+
+  it.each([
+    { name: "macOS web", context: { isMac: true, usesDesktopBindings: false } },
+    { name: "non-mac web", context: { isMac: false, usesDesktopBindings: false } },
+  ])("matches Alt+Backquote and Alt+Shift+Backquote on $name", ({ context }) => {
+    expectShortcutResolution({
+      event: { key: "`", code: "Backquote", altKey: true },
+      context: { ...context, focusScope: "terminal" },
+      action: "workspace.switcher.cycle",
+      payload: { delta: 1 },
+    });
+    expectShortcutResolution({
+      event: { key: "~", code: "Backquote", altKey: true, shiftKey: true },
+      context: { ...context, focusScope: "other" },
+      action: "workspace.switcher.cycle",
+      payload: { delta: -1 },
+    });
+  });
+
+  it("derives the release-to-commit modifier dynamically from active bindings", () => {
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toBe("Control");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: -1,
+        isMac: false,
+        usesDesktopBindings: false,
+      }),
+    ).toBe("Alt");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: true,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "Cmd+J",
+        }),
+      }),
+    ).toBe("Meta");
+    expect(
+      getWorkspaceSwitcherReleaseModifier({
+        delta: 1,
+        isMac: false,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "F8",
+        }),
+      }),
+    ).toBeNull();
+  });
+
+  it("derives the cycle keycap label from the active binding for desktop, web, and rebinds", () => {
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+      }),
+    ).toBe("Tab");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: false,
+        usesDesktopBindings: false,
+      }),
+    ).toBe("`");
+    expect(
+      getWorkspaceSwitcherCycleKey({
+        isMac: true,
+        usesDesktopBindings: true,
+        bindings: buildEffectiveBindings({
+          "workspace-switcher-next-ctrl-tab-desktop": "Cmd+J",
+        }),
+      }),
+    ).toBe("J");
   });
 });

@@ -105,8 +105,7 @@ test("an agent outside the audience neither sees nor can call the tools", async 
 
   const asB = await asAgent(agentB);
   expect(await toolNames(asB)).not.toContain(WHOAMI);
-  const rejected = await asB.callTool({ name: WHOAMI, arguments: {} });
-  expect(rejected.isError).toBe(true);
+  await expect(asB.callTool({ name: WHOAMI, arguments: {} })).rejects.toThrow(/not found/i);
   expect(await toolNames(await asAgent(agentA))).toContain(WHOAMI);
 });
 

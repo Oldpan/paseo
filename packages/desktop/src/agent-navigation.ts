@@ -1,19 +1,19 @@
-import { parseAgentDeepLink, type AgentDeepLinkTarget } from "@getpaseo/protocol/agent-deep-link";
+import { parseInternalLink, type PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 
-export function parseDesktopAgentDeepLink(
+export function parseDesktopInternalLink(
   input: string,
   scheme = "paseo",
-): AgentDeepLinkTarget | null {
+): PaseoInternalLinkTarget | null {
   if (!input.startsWith(`${scheme}:`)) return null;
-  return parseAgentDeepLink(`paseo:${input.slice(scheme.length + 1)}`);
+  return parseInternalLink(`paseo:${input.slice(scheme.length + 1)}`);
 }
 
-export function parseAgentDeepLinkFromArgv(
+export function parseInternalLinkFromArgv(
   argv: string[],
   scheme = "paseo",
-): AgentDeepLinkTarget | null {
+): PaseoInternalLinkTarget | null {
   for (const arg of argv) {
-    const target = parseDesktopAgentDeepLink(arg, scheme);
+    const target = parseDesktopInternalLink(arg, scheme);
     if (target) {
       return target;
     }
@@ -21,22 +21,22 @@ export function parseAgentDeepLinkFromArgv(
   return null;
 }
 
-export class AgentNavigationInbox {
+export class InternalNavigationInbox<TTarget = PaseoInternalLinkTarget> {
   private readonly readyWindows = new Set<number>();
-  private readonly pendingByWindow = new Map<number, AgentDeepLinkTarget>();
+  private readonly pendingByWindow = new Map<number, TTarget>();
 
   windowLoading(webContentsId: number): void {
     this.readyWindows.delete(webContentsId);
   }
 
-  windowReady(webContentsId: number): AgentDeepLinkTarget | null {
+  windowReady(webContentsId: number): TTarget | null {
     this.readyWindows.add(webContentsId);
     const pending = this.pendingByWindow.get(webContentsId) ?? null;
     this.pendingByWindow.delete(webContentsId);
     return pending;
   }
 
-  deliverOrQueue(webContentsId: number, target: AgentDeepLinkTarget): AgentDeepLinkTarget | null {
+  deliverOrQueue(webContentsId: number, target: TTarget): TTarget | null {
     if (this.readyWindows.has(webContentsId)) {
       return target;
     }

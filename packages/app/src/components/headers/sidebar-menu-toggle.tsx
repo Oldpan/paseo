@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PanelLeft } from "lucide-react-native";
+import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { type SidebarMenuHost, useSidebarMenuHost } from "./sidebar-menu-host";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
@@ -52,10 +53,12 @@ function SidebarMenuToggleButton({
   tooltipSide = "right",
   testID = "menu-button",
   nativeID = "menu-button",
+  dataSet,
 }: Omit<SidebarMenuToggleProps, "style"> & {
   isMobile: boolean;
   extraMutedIdleIcon?: boolean;
   resolvedStyle: StyleProp<ViewStyle>;
+  dataSet?: Record<string, string>;
 }) {
   const { t } = useTranslation();
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
@@ -79,6 +82,7 @@ function SidebarMenuToggleButton({
       tooltipSide={tooltipSide}
       testID={testID}
       nativeID={nativeID}
+      dataSet={dataSet}
       style={resolvedStyle}
       accessible
       accessibilityRole="button"
@@ -166,6 +170,7 @@ export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuTogglePr
       {...props}
       isMobile={false}
       extraMutedIdleIcon
+      dataSet={WINDOW_NO_DRAG_DATASET}
       resolvedStyle={resolvedStyle}
     />
   );
