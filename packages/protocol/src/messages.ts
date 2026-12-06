@@ -207,6 +207,32 @@ const MutableDaemonProviderModelSchema = z
 
 const MutableDaemonProviderConfigSchema = z
   .object({
+    extends: z.string().optional(),
+    label: z.string().optional(),
+    description: z.string().optional(),
+    command: z.array(z.string().min(1)).min(1).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+    models: z.array(MutableDaemonProviderModelSchema).optional(),
+    disallowedTools: z.array(z.string()).optional(),
+    paseoTools: ProviderPaseoToolsPolicySchema.optional(),
+    enabled: z.boolean().optional(),
+    additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
+    shownModels: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
+const MutableDaemonProviderConfigPatchSchema = z
+  .object({
+    extends: z.string().optional(),
+    label: z.string().optional(),
+    // COMPAT(customProviderNullClear): added in v0.19.3, null clears optional fields or env/options keys on patch.
+    description: z.string().nullable().optional(),
+    command: z.array(z.string().min(1)).min(1).nullable().optional(),
+    env: z.record(z.string(), z.string().nullable()).nullable().optional(),
+    options: z.record(z.string(), z.unknown()).nullable().optional(),
+    models: z.array(MutableDaemonProviderModelSchema).nullable().optional(),
+    disallowedTools: z.array(z.string()).nullable().optional(),
     paseoTools: ProviderPaseoToolsPolicySchema.optional(),
     enabled: z.boolean().optional(),
     additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
@@ -351,9 +377,7 @@ export const MutableDaemonConfigPatchSchema = z
     usage: z.object({ enabled: z.boolean() }).optional(),
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep while older clients patch browserTools.enabled.
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
-    providers: z
-      .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
-      .optional(),
+    providers: z.record(z.string(), MutableDaemonProviderConfigPatchSchema).optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
@@ -371,6 +395,10 @@ export const MutableDaemonConfigPatchSchema = z
   .partial()
   .passthrough();
 
+export type MutableDaemonProviderConfig = z.infer<typeof MutableDaemonProviderConfigSchema>;
+export type MutableDaemonProviderConfigPatch = z.infer<
+  typeof MutableDaemonProviderConfigPatchSchema
+>;
 export type MutableDaemonConfig = z.infer<typeof MutableDaemonConfigSchema>;
 export type MutableDaemonConfigPatch = z.infer<typeof MutableDaemonConfigPatchSchema>;
 import type {

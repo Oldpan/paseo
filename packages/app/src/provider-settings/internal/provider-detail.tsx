@@ -1,6 +1,8 @@
-import { useCallback, useState } from "react";
+import type { MutableDaemonProviderConfig } from "@getpaseo/protocol/messages";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
 import { useProviderInstallation } from "@/components/provider-installation";
 import {
@@ -13,10 +15,17 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { readAcpProviderInstallGuide } from "@/hooks/use-acp-provider-catalog";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { formatCommandArgv } from "./custom-provider-form-model";
+import {
+  CustomProviderFormSheet,
+  formatCustomProviderExtendsLabel,
+} from "./custom-provider-form-sheet";
 import {
   readDetailPresence,
   readDetailSections,
@@ -94,16 +103,25 @@ export function ProviderDetail({
   detail: ProviderDetailState;
 }) {
   const { provider, presence, label } = detail;
-  const { refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const { config } = useDaemonConfig(serverId);
+  const { entries: allProviders, refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const { canEditCustomConfig, getProviderConfig } = useProviderConfigActions(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
   const refreshInstallation = installation.refresh;
   const handleRefresh = useCallback(() => {
     void refresh([provider]);
     refreshInstallation();
   }, [provider, refresh, refreshInstallation]);
+  const existingProviderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const candidate of allProviders ?? []) ids.add(candidate.provider);
+    for (const id of Object.keys(config?.providers ?? {})) ids.add(id);
+    return Array.from(ids);
+  }, [allProviders, config?.providers]);
   if (presence.kind !== "found") return <AbsentProvider presence={presence} />;
 
   const entry = presence.entry;
+  const customProviderConfig = canEditCustomConfig(entry) ? getProviderConfig(provider) : undefined;
   const shownInstallation = readShownInstallation({
     entry,
     installation: installation.state,
@@ -122,6 +140,14 @@ export function ProviderDetail({
     <View testID="provider-detail">
       {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
+      {customProviderConfig ? (
+        <CustomProviderConfigurationSection
+          serverId={serverId}
+          provider={entry.provider}
+          providerConfig={customProviderConfig}
+          existingProviderIds={existingProviderIds}
+        />
+      ) : null}
       <ProviderInstallationSection
         state={shownInstallation}
         updates={installation.updates}
@@ -250,6 +276,76 @@ function ProviderStatusRow({ refresh }: { refresh: ProviderRefresh }) {
   );
 }
 
+function formatEnvCountSummary(
+  envCount: number,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  if (envCount === 0) return t("settings.providers.custom.envCountNone");
+  if (envCount === 1) return t("settings.providers.custom.envCountOne");
+  return t("settings.providers.custom.envCountMany", { count: envCount });
+}
+
+function CustomProviderConfigurationSection({
+  serverId,
+  provider,
+  providerConfig,
+  existingProviderIds,
+}: {
+  serverId: string;
+  provider: string;
+  providerConfig: MutableDaemonProviderConfig;
+  existingProviderIds: readonly string[];
+}) {
+  const { t } = useTranslation();
+  const [editOpen, setEditOpen] = useState(false);
+  const openEdit = useCallback(() => setEditOpen(true), []);
+  const closeEdit = useCallback(() => setEditOpen(false), []);
+
+  const baseLabel = formatCustomProviderExtendsLabel(providerConfig.extends ?? "", t);
+  const envCount = Object.keys(providerConfig.env ?? {}).length;
+  const envSummary = formatEnvCountSummary(envCount, t);
+  const commandDisplay = formatCommandArgv(providerConfig.command);
+  const description = providerConfig.description?.trim() ?? "";
+  const commandHint = useMemo(
+    () =>
+      commandDisplay.length > 0 ? (
+        <Text style={styles.monoHint} numberOfLines={2} selectable dataSet={CODE_SURFACE_DATASET}>
+          {commandDisplay}
+        </Text>
+      ) : null,
+    [commandDisplay],
+  );
+
+  return (
+    <SettingsSection title={t("settings.providers.custom.configurationTitle")}>
+      <SettingsCard testID="provider-custom-configuration">
+        <SettingsRow label={t("settings.providers.custom.extendsLabel")} hint={baseLabel}>
+          <Button variant="outline" onPress={openEdit} testID="provider-edit-config">
+            {t("settings.providers.custom.editAction")}
+          </Button>
+        </SettingsRow>
+        {description.length > 0 ? (
+          <SettingsRow label={t("settings.providers.custom.descriptionLabel")} hint={description} />
+        ) : null}
+        <SettingsRow label={t("settings.providers.custom.environmentLabel")} hint={envSummary} />
+        {commandHint ? (
+          <SettingsRow label={t("settings.providers.custom.commandLabel")} hint={commandHint} />
+        ) : null}
+      </SettingsCard>
+      <CustomProviderFormSheet
+        serverId={serverId}
+        mode="edit"
+        providerId={provider}
+        existingConfig={providerConfig}
+        existingProviderIds={existingProviderIds}
+        visible={editOpen}
+        onClose={closeEdit}
+        onSaved={closeEdit}
+      />
+    </SettingsSection>
+  );
+}
+
 function DangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
   const { t } = useTranslation();
   return (
@@ -269,3 +365,12 @@ function DangerZone({ removing, onRemove }: { removing: boolean; onRemove: () =>
     </SettingsSection>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  monoHint: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foregroundMuted,
+    marginTop: theme.spacing[1],
+  },
+}));

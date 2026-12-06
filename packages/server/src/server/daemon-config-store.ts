@@ -45,7 +45,7 @@ interface SupportedMutableConfigPatch {
   usage?: { enabled: boolean };
   // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
   browserTools?: { enabled?: boolean };
-  providers?: MutableDaemonConfig["providers"];
+  providers?: MutableDaemonConfigPatch["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
   autoArchiveAfterMerge?: boolean;
@@ -232,7 +232,7 @@ function foldProfileSystemPrompt(
  */
 function foldConfigProfiles<T extends { agentProfiles?: AgentProfile[] }>(input: {
   config: T;
-  providers: Record<string, ProviderOverride> | undefined;
+  providers: Record<string, Pick<ProviderOverride, "extends">> | undefined;
   source: "stored" | "client write";
   held?: AgentProfile[];
 }): T {
@@ -555,9 +555,120 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
   };
 }
 
+function mergeProviderEnvPatch(
+  currentEnv: Record<string, string> | undefined,
+  patchEnv: Record<string, string | null> | null,
+): { present: boolean; value?: Record<string, string> } {
+  if (patchEnv === null) {
+    return { present: false };
+  }
+  const nextEnv: Record<string, string> = { ...currentEnv };
+  let deletedAny = false;
+  for (const [envKey, envValue] of Object.entries(patchEnv)) {
+    if (envValue === null) {
+      delete nextEnv[envKey];
+      deletedAny = true;
+    } else {
+      nextEnv[envKey] = envValue;
+    }
+  }
+  if (deletedAny && Object.keys(nextEnv).length === 0) {
+    return { present: false };
+  }
+  return { present: true, value: nextEnv };
+}
+
+function mergeProviderOptionsPatch(
+  currentOptions: Record<string, unknown> | undefined,
+  patchOptions: Record<string, unknown> | null,
+): { present: boolean; value?: Record<string, unknown> } {
+  if (patchOptions === null) {
+    return { present: false };
+  }
+  const nextOptions: Record<string, unknown> = { ...currentOptions };
+  let deletedAny = false;
+  for (const [optKey, optValue] of Object.entries(patchOptions)) {
+    if (optValue === null) {
+      delete nextOptions[optKey];
+      deletedAny = true;
+    } else if (optValue !== undefined) {
+      const currentValue = nextOptions[optKey];
+      nextOptions[optKey] =
+        isRecord(currentValue) && isRecord(optValue) ? deepMerge(currentValue, optValue) : optValue;
+    }
+  }
+  if (deletedAny && Object.keys(nextOptions).length === 0) {
+    return { present: false };
+  }
+  return { present: true, value: nextOptions };
+}
+
+function mergeMutableProviderPatch(
+  current: Record<string, unknown> | undefined,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...current };
+  for (const [key, patchValue] of Object.entries(patch)) {
+    if (patchValue === undefined) {
+      continue;
+    }
+    if (key === "env" && (patchValue === null || isRecord(patchValue))) {
+      const currentEnv = isRecord(current?.env)
+        ? (current.env as Record<string, string>)
+        : undefined;
+      const mergedEnv = mergeProviderEnvPatch(
+        currentEnv,
+        patchValue as Record<string, string | null> | null,
+      );
+      if (mergedEnv.present) next.env = mergedEnv.value;
+      else delete next.env;
+      continue;
+    }
+    if (key === "options" && (patchValue === null || isRecord(patchValue))) {
+      const currentOptions = isRecord(current?.options) ? current.options : undefined;
+      const mergedOptions = mergeProviderOptionsPatch(
+        currentOptions,
+        patchValue as Record<string, unknown> | null,
+      );
+      if (mergedOptions.present) next.options = mergedOptions.value;
+      else delete next.options;
+      continue;
+    }
+    if (patchValue === null) {
+      delete next[key];
+      continue;
+    }
+    const currentValue = next[key];
+    if (isRecord(currentValue) && isRecord(patchValue)) {
+      next[key] = deepMerge(currentValue, patchValue);
+      continue;
+    }
+    next[key] = patchValue;
+  }
+  return withNormalizedShownModels(next);
+}
+
+function mergeMutableProviders(
+  currentProviders: MutableDaemonConfig["providers"] | undefined,
+  patchProviders: MutableDaemonConfigPatch["providers"] | undefined,
+): MutableDaemonConfig["providers"] {
+  const nextProviders: Record<string, unknown> = { ...currentProviders };
+  for (const [providerId, providerPatch] of Object.entries(patchProviders ?? {})) {
+    const currentProvider = nextProviders[providerId];
+    nextProviders[providerId] = mergeMutableProviderPatch(
+      isRecord(currentProvider) ? currentProvider : undefined,
+      providerPatch as Record<string, unknown>,
+    );
+  }
+  return nextProviders as MutableDaemonConfig["providers"];
+}
+
 export function applyMutableProviderConfigToOverrides(
   baseOverrides: Record<string, ProviderOverride> | undefined,
-  mutableProviders: MutableDaemonConfig["providers"] | undefined,
+  mutableProviders:
+    | MutableDaemonConfig["providers"]
+    | MutableDaemonConfigPatch["providers"]
+    | undefined,
 ): Record<string, ProviderOverride> | undefined {
   if (!baseOverrides && (!mutableProviders || Object.keys(mutableProviders).length === 0)) {
     return undefined;
@@ -566,19 +677,12 @@ export function applyMutableProviderConfigToOverrides(
   const nextOverrides: Record<string, ProviderOverride> = { ...baseOverrides };
   for (const [providerId, providerConfig] of Object.entries(mutableProviders ?? {})) {
     const previousOverride = nextOverrides[providerId];
-    const parsedOverride = ProviderOverrideSchema.strip().parse(providerConfig);
-    nextOverrides[providerId] = withNormalizedShownModels({
-      ...previousOverride,
-      ...parsedOverride,
-      ...(parsedOverride.paseoTools
-        ? {
-            paseoTools: {
-              ...previousOverride?.paseoTools,
-              ...parsedOverride.paseoTools,
-            },
-          }
-        : {}),
-    });
+    const merged = mergeMutableProviderPatch(
+      previousOverride as Record<string, unknown> | undefined,
+      providerConfig as Record<string, unknown>,
+    );
+    const parsedOverride = ProviderOverrideSchema.strip().parse(merged);
+    nextOverrides[providerId] = withNormalizedShownModels(parsedOverride);
   }
 
   return nextOverrides;
@@ -673,12 +777,15 @@ export class DaemonConfigStore {
   }
 
   private foldPatchProfiles<
-    T extends { agentProfiles?: AgentProfile[]; providers?: Record<string, ProviderOverride> },
+    T extends {
+      agentProfiles?: AgentProfile[];
+      providers?: MutableDaemonConfigPatch["providers"];
+    },
   >(submittedPatch: T): T {
     return foldConfigProfiles({
       config: submittedPatch,
       // The provider graph this request will commit, so `extends` survives a partial edit.
-      providers: deepMerge(this.current.providers ?? {}, submittedPatch.providers ?? {}),
+      providers: mergeMutableProviders(this.current.providers, submittedPatch.providers),
       source: "client write",
       held: this.current.agentProfiles,
     });
@@ -694,9 +801,12 @@ export class DaemonConfigStore {
     }
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
     const patch = this.foldPatchProfiles(submittedPatch);
-    const { features: speechPatch, ...configPatch } = patch;
+    const { features: speechPatch, providers: providersPatch, ...configPatch } = patch;
     const removedProviders = Array.from(new Set(removeProviders));
     const merged = deepMerge(this.current, configPatch);
+    if (providersPatch !== undefined) {
+      merged.providers = mergeMutableProviders(this.current.providers, providersPatch);
+    }
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));

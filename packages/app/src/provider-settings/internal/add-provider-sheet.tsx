@@ -1,4 +1,4 @@
-import { PackagePlus } from "lucide-react-native";
+import { PackagePlus, SlidersHorizontal } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -6,19 +6,22 @@ import { SvgXml } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { rankProviderCatalog } from "@/components/provider-catalog-search";
-import { SettingsCard, SettingsRow } from "@/components/settings";
+import { SettingsCard, SettingsDetailRow, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import {
   useAcpProviderCatalog,
   type AcpProviderCatalogItem,
 } from "@/hooks/use-acp-provider-catalog";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { CustomProviderFormSheet } from "./custom-provider-form-sheet";
 import { useProviderConfigActions } from "./provider-config";
 import { OVERLAY_SHEET_FRAME, type ProviderSheetFrame } from "./sheet-frame";
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
+const ThemedSlidersHorizontal = withUnistyles(SlidersHorizontal);
 const ThemedSvgXml = withUnistyles(SvgXml);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 
@@ -41,15 +44,18 @@ export function AddProviderSheet({
 }: AddProviderSheetProps) {
   const { t } = useTranslation();
   const { entries: catalog } = useAcpProviderCatalog();
+  const { config } = useDaemonConfig(serverId);
   const { entries: providers } = useProvidersSnapshot(serverId);
   const { add, addingProviderId } = useProviderConfigActions(serverId);
   const [search, setSearch] = useState("");
+  const [customFormOpen, setCustomFormOpen] = useState(false);
   // Each opening starts from an empty search; the field clears when this changes.
   const [session, setSession] = useState(0);
   // Read when an add finishes, to tell whether the sheet it started in is still open.
   const sessionRef = useRef(0);
   const endSession = useCallback(() => {
     setSearch("");
+    setCustomFormOpen(false);
     sessionRef.current += 1;
     setSession(sessionRef.current);
   }, []);
@@ -57,6 +63,28 @@ export function AddProviderSheet({
     endSession();
     onClose();
   }, [endSession, onClose]);
+
+  const existingProviderIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of providers ?? []) ids.add(entry.provider);
+    for (const id of Object.keys(config?.providers ?? {})) ids.add(id);
+    return Array.from(ids);
+  }, [config?.providers, providers]);
+
+  const openCustomForm = useCallback(() => setCustomFormOpen(true), []);
+  const closeCustomForm = useCallback(() => setCustomFormOpen(false), []);
+  const handleCustomSaved = useCallback(
+    (providerId: string) => {
+      endSession();
+      onAdded(providerId);
+    },
+    [endSession, onAdded],
+  );
+  const customFormFrame = useMemo<ProviderSheetFrame>(() => ({ ...frame, returns: true }), [frame]);
+  const customProviderIcon = useMemo(
+    () => <ThemedSlidersHorizontal size={ICON_SIZE.md} uniProps={foregroundColorMapping} />,
+    [],
+  );
 
   const available = useMemo(() => {
     const added = new Set(providers?.map((entry) => entry.provider) ?? []);
@@ -100,34 +128,55 @@ export function AddProviderSheet({
   );
 
   return (
-    <AdaptiveModalSheet
-      header={header}
-      visible={visible}
-      onClose={handleClose}
-      showCloseButton={!frame.returns}
-      desktopMaxWidth={frame.desktopMaxWidth}
-      desktopHeight={frame.desktopHeight}
-      snapPoints={frame.snapPoints}
-      testID="add-provider-sheet"
-    >
-      <SettingsCard>
-        {available.length === 0 ? (
-          <View style={settingsStyles.row}>
-            <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>
-          </View>
-        ) : (
-          available.map((entry) => (
-            <CatalogRow
-              key={entry.id}
-              entry={entry}
-              adding={addingProviderId === entry.id}
-              disabled={addingProviderId !== null}
-              onAdd={handleAdd}
-            />
-          ))
-        )}
-      </SettingsCard>
-    </AdaptiveModalSheet>
+    <>
+      <AdaptiveModalSheet
+        header={header}
+        visible={visible}
+        onClose={handleClose}
+        showCloseButton={!frame.returns}
+        desktopMaxWidth={frame.desktopMaxWidth}
+        desktopHeight={frame.desktopHeight}
+        snapPoints={frame.snapPoints}
+        testID="add-provider-sheet"
+      >
+        <SettingsCard>
+          <SettingsDetailRow
+            leading={customProviderIcon}
+            label={t("settings.providers.custom.createEntryLabel")}
+            hint={t("settings.providers.custom.createEntryHint")}
+            onPress={openCustomForm}
+            disabled={addingProviderId !== null}
+            testID="add-custom-provider-row"
+          />
+        </SettingsCard>
+        <SettingsCard>
+          {available.length === 0 ? (
+            <View style={settingsStyles.row}>
+              <Text style={styles.empty}>{t("providerCatalog.noProviders")}</Text>
+            </View>
+          ) : (
+            available.map((entry) => (
+              <CatalogRow
+                key={entry.id}
+                entry={entry}
+                adding={addingProviderId === entry.id}
+                disabled={addingProviderId !== null}
+                onAdd={handleAdd}
+              />
+            ))
+          )}
+        </SettingsCard>
+      </AdaptiveModalSheet>
+      <CustomProviderFormSheet
+        serverId={serverId}
+        mode="create"
+        existingProviderIds={existingProviderIds}
+        visible={visible && customFormOpen}
+        onClose={closeCustomForm}
+        onSaved={handleCustomSaved}
+        frame={customFormFrame}
+      />
+    </>
   );
 }
 

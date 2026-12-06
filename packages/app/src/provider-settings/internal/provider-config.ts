@@ -1,3 +1,7 @@
+import type {
+  MutableDaemonConfigPatch,
+  MutableDaemonProviderConfig,
+} from "@getpaseo/protocol/messages";
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
@@ -33,6 +37,12 @@ export interface ProviderConfigActions {
   addingProviderId: string | null;
   /** Writes a catalog provider to config and probes it; resolves true once it is listed. */
   add: (entry: AcpProviderCatalogItem) => Promise<boolean>;
+  /** Config owns a custom/derived (`extends`) provider, so its settings can be edited. */
+  canEditCustomConfig: (entry: ProviderEntry) => boolean;
+  /** Reads the raw config.json entry for a provider, if present. */
+  getProviderConfig: (providerId: string) => MutableDaemonProviderConfig | undefined;
+  /** Writes a custom provider create/edit patch and probes the provider. */
+  saveCustomProvider: (providerId: string, patch: MutableDaemonConfigPatch) => Promise<void>;
 }
 
 /** Writes a provider's Enabled flag, adds catalog providers and removes config-owned ones. */
@@ -139,6 +149,27 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     [patchConfig, refresh, serverId, toast],
   );
 
+  const canEditCustomConfig = useCallback(
+    (entry: ProviderEntry) => Boolean(config?.providers?.[entry.provider]?.extends),
+    [config],
+  );
+
+  const getProviderConfig = useCallback(
+    (providerId: string) => config?.providers?.[providerId],
+    [config],
+  );
+
+  const saveCustomProvider = useCallback(
+    async (providerId: string, patch: MutableDaemonConfigPatch) => {
+      const updated = await patchConfig(patch);
+      if (!updated) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      await refresh([providerId]);
+    },
+    [patchConfig, refresh, t],
+  );
+
   return {
     togglingProviderId,
     setEnabled,
@@ -147,5 +178,8 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
     remove,
     addingProviderId,
     add,
+    canEditCustomConfig,
+    getProviderConfig,
+    saveCustomProvider,
   };
 }
