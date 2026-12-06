@@ -1,15 +1,18 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { runGitCommand } from "../../../utils/run-git-command.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
 import { AgentManager, type AgentManagerEvent } from "../agent-manager.js";
 import {
   RewindNotAppliedError,
+  type AgentCapabilityFlags,
   type AgentClient,
   type AgentPersistenceHandle,
+  type AgentProvider,
   type AgentSession,
   type AgentSessionConfig,
   type FetchCatalogOptions,
@@ -17,6 +20,8 @@ import {
 import { AgentStorage } from "../agent-storage.js";
 import { AgentTimeline } from "../timeline/index.js";
 import { DeferredTimelineBackend } from "../timeline/testing.js";
+import { GitCheckpointStore } from "./git-checkpoint-store.js";
+import { RewindCapabilityError } from "./rewind.js";
 import { FakeRewindSession, REWIND_TEST_CAPABILITIES } from "./test-rewind-session.js";
 
 class FakeRewindClient implements AgentClient {
@@ -748,5 +753,517 @@ describe("AgentManager rewind run ownership", () => {
 
     release();
     await rewind;
+  });
+});
+
+const CODEX_STYLE_CAPABILITIES: AgentCapabilityFlags = {
+  ...REWIND_TEST_CAPABILITIES,
+  supportsRewindConversation: true,
+  supportsRewindFiles: false,
+  supportsRewindBoth: false,
+};
+
+const NO_REWIND_CAPABILITIES: AgentCapabilityFlags = {
+  ...REWIND_TEST_CAPABILITIES,
+  supportsRewindConversation: false,
+  supportsRewindFiles: false,
+  supportsRewindBoth: false,
+};
+
+class ConfigurableRewindSession implements AgentSession {
+  readonly provider: AgentProvider;
+  readonly capabilities: AgentCapabilityFlags;
+  readonly id: string;
+  private readonly inner = new FakeRewindSession();
+
+  revertConversation?: AgentSession["revertConversation"];
+  revertFiles?: AgentSession["revertFiles"];
+  revertBoth?: AgentSession["revertBoth"];
+
+  constructor(options: {
+    provider: AgentProvider;
+    capabilities: AgentCapabilityFlags;
+    holdTurns?: boolean;
+  }) {
+    this.provider = options.provider;
+    this.capabilities = options.capabilities;
+    this.id = this.inner.id;
+    this.inner.holdTurns = options.holdTurns ?? false;
+    this.inner.history = [];
+    if (options.capabilities.supportsRewindConversation) {
+      this.revertConversation = (input) => this.inner.revertConversation(input);
+    }
+    if (options.capabilities.supportsRewindFiles) {
+      this.revertFiles = (input) => this.inner.revertFiles(input);
+    }
+    if (options.capabilities.supportsRewindBoth) {
+      this.revertBoth = (input) => this.inner.revertBoth(input);
+    }
+  }
+
+  get recordedRewinds() {
+    return this.inner.recordedRewinds;
+  }
+
+  set nextRewind(outcome: FakeRewindSession["nextRewind"]) {
+    this.inner.nextRewind = outcome;
+  }
+
+  run() {
+    return this.inner.run();
+  }
+
+  startTurn(
+    prompt: Parameters<AgentSession["startTurn"]>[0],
+    options?: Parameters<AgentSession["startTurn"]>[1],
+  ) {
+    return this.inner.startTurn(prompt, options);
+  }
+
+  subscribe(callback: Parameters<AgentSession["subscribe"]>[0]) {
+    return this.inner.subscribe(callback);
+  }
+
+  streamHistory() {
+    return this.inner.streamHistory();
+  }
+
+  async getRuntimeInfo() {
+    return { provider: this.provider, sessionId: this.id };
+  }
+
+  getAvailableModes() {
+    return this.inner.getAvailableModes();
+  }
+
+  getCurrentMode() {
+    return this.inner.getCurrentMode();
+  }
+
+  setMode() {
+    return this.inner.setMode();
+  }
+
+  getPendingPermissions() {
+    return this.inner.getPendingPermissions();
+  }
+
+  respondToPermission(
+    requestId: Parameters<AgentSession["respondToPermission"]>[0],
+    response: Parameters<AgentSession["respondToPermission"]>[1],
+  ) {
+    return this.inner.respondToPermission(requestId, response);
+  }
+
+  describePersistence(): AgentPersistenceHandle {
+    return { provider: this.provider, sessionId: this.inner.persistedSessionId };
+  }
+
+  interrupt() {
+    return this.inner.interrupt();
+  }
+
+  close() {
+    return this.inner.close();
+  }
+}
+
+class MultiSessionRewindClient implements AgentClient {
+  readonly capabilities: AgentCapabilityFlags;
+  private index = 0;
+
+  constructor(
+    readonly provider: AgentProvider,
+    private readonly sessions: readonly ConfigurableRewindSession[],
+  ) {
+    this.capabilities = sessions[0]!.capabilities;
+  }
+
+  async createSession(_config: AgentSessionConfig): Promise<AgentSession> {
+    const session = this.sessions[Math.min(this.index, this.sessions.length - 1)]!;
+    this.index += 1;
+    return session;
+  }
+
+  async resumeSession(_handle: AgentPersistenceHandle): Promise<AgentSession> {
+    return this.sessions[0]!;
+  }
+
+  async fetchCatalog(_options: FetchCatalogOptions) {
+    return { models: [], modes: [] };
+  }
+
+  async isAvailable() {
+    return true;
+  }
+}
+
+const TEST_GIT_ENV = {
+  GIT_AUTHOR_NAME: "Test User",
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test User",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+};
+
+async function runTestGit(cwd: string, args: string[]): Promise<string> {
+  const result = await runGitCommand(args, { cwd, envOverlay: TEST_GIT_ENV });
+  return result.stdout.trim();
+}
+
+async function createTempGitWorkspace(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-rewind-git-"));
+  storageDirs.push(dir);
+  await runTestGit(dir, ["init"]);
+  await writeFile(join(dir, ".gitignore"), "node_modules/\n.env\n");
+  await writeFile(join(dir, "app.ts"), "export const stage = 'initial';\n");
+  await runTestGit(dir, ["add", "-A"]);
+  await runTestGit(dir, ["-c", "commit.gpgsign=false", "commit", "-m", "initial"]);
+  await mkdir(join(dir, "node_modules/pkg"), { recursive: true });
+  await writeFile(join(dir, "node_modules/pkg/index.js"), "module.exports = 'dep';\n");
+  await writeFile(join(dir, ".env"), "SECRET=initial\n");
+  return dir;
+}
+
+async function createTempNonGitWorkspace(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-rewind-nongit-"));
+  storageDirs.push(dir);
+  await writeFile(join(dir, "app.ts"), "export const stage = 'initial';\n");
+  return dir;
+}
+
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await lstat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function drainPrompt(
+  manager: AgentManager,
+  agentId: string,
+  text: string,
+  clientMessageId = text,
+): Promise<void> {
+  for await (const _event of manager.streamAgent(agentId, text, { clientMessageId })) {
+    // Drain the turn.
+  }
+  await manager.flush();
+}
+
+async function activeTimelineTexts(manager: AgentManager, agentId: string): Promise<string[]> {
+  const page = await manager.fetchTimeline(agentId, { limit: 0 });
+  return page.rows.map((row) =>
+    row.item.type === "user_message" || row.item.type === "assistant_message"
+      ? row.item.text
+      : row.item.type,
+  );
+}
+
+describe("AgentManager Git checkpoint rewind", () => {
+  test("projects files and both rewind capabilities according to git worktree and conversation rewind support", async () => {
+    const gitRepo = await createTempGitWorkspace();
+    const nonGitDir = await createTempNonGitWorkspace();
+    let idCounter = 0;
+
+    const codexGitSession = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+    });
+    const codexNonGitSession = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+    });
+    const acpGitSession = new ConfigurableRewindSession({
+      provider: "acp",
+      capabilities: NO_REWIND_CAPABILITIES,
+    });
+
+    const manager = new AgentManager({
+      clients: {
+        codex: new MultiSessionRewindClient("codex", [codexGitSession, codexNonGitSession]),
+        acp: new MultiSessionRewindClient("acp", [acpGitSession]),
+      },
+      logger: createTestLogger(),
+      idFactory: () => `00000000-0000-4000-8000-0000000009${String(++idCounter).padStart(2, "0")}`,
+      timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    });
+
+    const codexInGit = await manager.createAgent({ provider: "codex", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+    const codexOutsideGit = await manager.createAgent(
+      { provider: "codex", cwd: nonGitDir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const acpInGit = await manager.createAgent({ provider: "acp", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+
+    expect(codexInGit.capabilities).toMatchObject({
+      supportsRewindConversation: true,
+      supportsRewindFiles: true,
+      supportsRewindBoth: true,
+    });
+    expect(codexOutsideGit.capabilities).toMatchObject({
+      supportsRewindConversation: true,
+      supportsRewindFiles: false,
+      supportsRewindBoth: false,
+    });
+    expect(acpInGit.capabilities).toMatchObject({
+      supportsRewindConversation: false,
+      supportsRewindFiles: true,
+      supportsRewindBoth: false,
+    });
+  });
+
+  test("Codex-style provider rewinds files and both via hidden git refs while preserving ignored files and git history", async () => {
+    const gitRepo = await createTempGitWorkspace();
+    const workspaceChanges: string[] = [];
+    const session = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+    });
+    const manager = new AgentManager({
+      clients: { codex: new MultiSessionRewindClient("codex", [session]) },
+      logger: createTestLogger(),
+      idFactory: () => "00000000-0000-4000-8000-000000000910",
+      timeline: new AgentTimeline(new DeferredTimelineBackend()),
+      onWorkspaceStateMayHaveChanged: ({ cwd }) => workspaceChanges.push(cwd),
+    });
+
+    const agent = await manager.createAgent({ provider: "codex", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+    const headBefore = await runTestGit(gitRepo, ["rev-parse", "HEAD"]);
+    const logBefore = await runTestGit(gitRepo, ["log", "--oneline"]);
+
+    // Turn A edits app.ts and creates a.txt.
+    await drainPrompt(manager, agent.id, "A");
+    await writeFile(join(gitRepo, "app.ts"), "export const stage = 'after-A';\n");
+    await writeFile(join(gitRepo, "a.txt"), "created during A\n");
+
+    // Turn B edits app.ts, deletes a.txt, creates b.txt, and modifies ignored files.
+    await drainPrompt(manager, agent.id, "B");
+    await writeFile(join(gitRepo, "app.ts"), "export const stage = 'after-B';\n");
+    await rm(join(gitRepo, "a.txt"));
+    await writeFile(join(gitRepo, "b.txt"), "created during B\n");
+    await writeFile(join(gitRepo, ".env"), "SECRET=updated\n");
+    await writeFile(join(gitRepo, "node_modules/pkg/extra.js"), "module.exports = 'keep';\n");
+
+    // 1. Rewind files only to before B: conversation stays intact, files revert to after-A.
+    await manager.rewind(agent.id, "B", "files");
+
+    expect(session.recordedRewinds).toEqual([]);
+    expect(await activeTimelineTexts(manager, agent.id)).toEqual([
+      "A",
+      "reply to A",
+      "B",
+      "reply to B",
+    ]);
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'after-A';\n",
+    );
+    expect(await readFile(join(gitRepo, "a.txt"), "utf8")).toBe("created during A\n");
+    expect(await pathExists(join(gitRepo, "b.txt"))).toBe(false);
+    expect(await readFile(join(gitRepo, ".env"), "utf8")).toBe("SECRET=updated\n");
+    expect(await readFile(join(gitRepo, "node_modules/pkg/extra.js"), "utf8")).toBe(
+      "module.exports = 'keep';\n",
+    );
+    expect(workspaceChanges).toEqual([gitRepo]);
+
+    // Re-apply Turn B edits, then fail conversation rewind during `both` — files must stay untouched.
+    await writeFile(join(gitRepo, "app.ts"), "export const stage = 'after-B-again';\n");
+    await writeFile(join(gitRepo, "b.txt"), "recreated during B\n");
+    session.nextRewind = { kind: "not_applied", message: "provider refused conversation rewind" };
+
+    await expect(manager.rewind(agent.id, "B", "both")).rejects.toThrow(
+      "provider refused conversation rewind",
+    );
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'after-B-again';\n",
+    );
+    expect(await pathExists(join(gitRepo, "b.txt"))).toBe(true);
+
+    // 2. Rewind both to before B: conversation rewinds first, then files restore to after-A.
+    await manager.rewind(agent.id, "B", "both");
+
+    expect(session.recordedRewinds).toEqual([
+      { mode: "conversation", messageId: "provider-2" },
+      { mode: "conversation", messageId: "provider-2" },
+    ]);
+    expect(await activeTimelineTexts(manager, agent.id)).toEqual(["A", "reply to A"]);
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'after-A';\n",
+    );
+    expect(await pathExists(join(gitRepo, "b.txt"))).toBe(false);
+    expect(await runTestGit(gitRepo, ["rev-parse", "HEAD"])).toBe(headBefore);
+    expect(await runTestGit(gitRepo, ["log", "--oneline"])).toBe(logBefore);
+
+    // 3. Deleting the agent removes its hidden checkpoint refs.
+    const refsBeforeDelete = await runTestGit(gitRepo, [
+      "for-each-ref",
+      "--format=%(refname)",
+      `refs/paseo/checkpoints/${agent.id}/`,
+    ]);
+    expect(refsBeforeDelete.split("\n").filter(Boolean)).toHaveLength(2);
+
+    await manager.closeAgent(agent.id);
+    await manager.deleteAgentState(agent.id);
+
+    const refsAfterDelete = await runTestGit(gitRepo, [
+      "for-each-ref",
+      "--format=%(refname)",
+      `refs/paseo/checkpoints/${agent.id}/`,
+    ]);
+    expect(refsAfterDelete).toBe("");
+  });
+
+  test("refuses both rewind before touching files when provider lacks conversation rewind, while allowing files rewind", async () => {
+    const gitRepo = await createTempGitWorkspace();
+    const session = new ConfigurableRewindSession({
+      provider: "acp",
+      capabilities: NO_REWIND_CAPABILITIES,
+    });
+    const manager = new AgentManager({
+      clients: { acp: new MultiSessionRewindClient("acp", [session]) },
+      logger: createTestLogger(),
+      idFactory: () => "00000000-0000-4000-8000-000000000911",
+      timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    });
+
+    const agent = await manager.createAgent({ provider: "acp", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+    await drainPrompt(manager, agent.id, "A");
+    await writeFile(join(gitRepo, "app.ts"), "export const stage = 'modified';\n");
+
+    await expect(manager.rewind(agent.id, "A", "both")).rejects.toBeInstanceOf(
+      RewindCapabilityError,
+    );
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'modified';\n",
+    );
+
+    await manager.rewind(agent.id, "A", "files");
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'initial';\n",
+    );
+  });
+
+  test("rejects files and both rewind while another active agent runs in the same repository or subdirectory", async () => {
+    const gitRepo = await createTempGitWorkspace();
+    const subDir = join(gitRepo, "packages/sub");
+    await mkdir(subDir, { recursive: true });
+    const wtBase = await mkdtemp(join(tmpdir(), "paseo-rewind-wt-"));
+    storageDirs.push(wtBase);
+    const otherWorktree = join(wtBase, "wt-2");
+    await runTestGit(gitRepo, ["worktree", "add", "-b", "wt-other", otherWorktree]);
+
+    let idCounter = 0;
+    const primarySession = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+      holdTurns: false,
+    });
+    const rivalSession = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+      holdTurns: true,
+    });
+    const separateWorktreeSession = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+      holdTurns: true,
+    });
+
+    const manager = new AgentManager({
+      clients: {
+        codex: new MultiSessionRewindClient("codex", [
+          primarySession,
+          rivalSession,
+          separateWorktreeSession,
+        ]),
+      },
+      logger: createTestLogger(),
+      idFactory: () => `00000000-0000-4000-8000-00000000092${++idCounter}`,
+      timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    });
+
+    const primary = await manager.createAgent({ provider: "codex", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+    const rival = await manager.createAgent({ provider: "codex", cwd: subDir }, undefined, {
+      workspaceId: undefined,
+    });
+    const separateWorktreeAgent = await manager.createAgent(
+      { provider: "codex", cwd: otherWorktree },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    await drainPrompt(manager, primary.id, "A");
+    await writeFile(join(gitRepo, "app.ts"), "export const stage = 'dirty';\n");
+
+    // Start rival agent actively running in a subdirectory of the same Git repo.
+    const rivalRun = manager.streamAgent(rival.id, "working in subdir", {
+      clientMessageId: "rival-1",
+    });
+    await rivalRun.next();
+
+    await expect(manager.rewind(primary.id, "A", "files")).rejects.toThrow(
+      "Cannot rewind files while another active agent is running in the same repository",
+    );
+    await expect(manager.rewind(primary.id, "A", "both")).rejects.toThrow(
+      "Cannot rewind files while another active agent is running in the same repository",
+    );
+    expect(primarySession.recordedRewinds).toEqual([]);
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe("export const stage = 'dirty';\n");
+
+    // Stop the rival agent in the same repo, and start an active agent in a separate linked worktree.
+    await manager.cancelRun(rival.id);
+    const otherWtRun = manager.streamAgent(separateWorktreeAgent.id, "working elsewhere", {
+      clientMessageId: "wt-1",
+    });
+    await otherWtRun.next();
+
+    // Active agent in a separate worktree does not conflict with primary's working tree.
+    await manager.rewind(primary.id, "A", "files");
+    expect(await readFile(join(gitRepo, "app.ts"), "utf8")).toBe(
+      "export const stage = 'initial';\n",
+    );
+
+    await manager.cancelRun(separateWorktreeAgent.id);
+  });
+
+  test("logs warning and continues prompt when git checkpoint capture fails", async () => {
+    const gitRepo = await createTempGitWorkspace();
+    const session = new ConfigurableRewindSession({
+      provider: "codex",
+      capabilities: CODEX_STYLE_CAPABILITIES,
+    });
+
+    class FailingCaptureStore extends GitCheckpointStore {
+      override async captureBeforeTurn(): Promise<never> {
+        throw new Error("simulated git lock failure");
+      }
+    }
+
+    const manager = new AgentManager({
+      clients: { codex: new MultiSessionRewindClient("codex", [session]) },
+      logger: createTestLogger(),
+      idFactory: () => "00000000-0000-4000-8000-000000000930",
+      timeline: new AgentTimeline(new DeferredTimelineBackend()),
+      gitCheckpointStore: new FailingCaptureStore(),
+    });
+
+    const agent = await manager.createAgent({ provider: "codex", cwd: gitRepo }, undefined, {
+      workspaceId: undefined,
+    });
+
+    await drainPrompt(manager, agent.id, "A");
+    expect(await activeTimelineTexts(manager, agent.id)).toEqual(["A", "reply to A"]);
   });
 });
