@@ -11,17 +11,19 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
   Archive,
+  Bot,
   CircleAlert,
   Cpu,
   File,
   Folder,
+  ListTodo,
   MessageSquare,
   Puzzle,
   RotateCw,
   Sparkles,
   SquarePen,
   SquareSlash,
-  Users,
+  User,
 } from "lucide-react-native";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -42,7 +44,9 @@ export type AutocompleteOptionIcon =
   | "file"
   | "directory"
   | "member"
+  | "assistant"
   | "session"
+  | "task"
   | "model";
 
 export interface AutocompleteOption {
@@ -53,6 +57,8 @@ export interface AutocompleteOption {
   labelMatches?: readonly MatchRange[];
   argumentHint?: string;
   description?: string;
+  /** Render `description` in monospace when it holds an identifier such as a model ID. */
+  descriptionMono?: boolean;
   /** Where the option comes from, when that is not the provider itself: `Skill`, `Paseo`, a plugin. */
   tag?: string;
 }
@@ -79,8 +85,10 @@ const ROW_ICONS = {
   "new-draft": withUnistyles(SquarePen, mutedIconColorMapping),
   file: withUnistyles(File, mutedIconColorMapping),
   directory: withUnistyles(Folder, mutedIconColorMapping),
-  member: withUnistyles(Users, mutedIconColorMapping),
+  member: withUnistyles(Bot, mutedIconColorMapping),
+  assistant: withUnistyles(User, mutedIconColorMapping),
   session: withUnistyles(MessageSquare, mutedIconColorMapping),
+  task: withUnistyles(ListTodo, mutedIconColorMapping),
   model: withUnistyles(Cpu, mutedIconColorMapping),
 } satisfies Record<AutocompleteOptionIcon, unknown>;
 const ErrorIcon = withUnistyles(CircleAlert, mutedIconColorMapping);
@@ -143,7 +151,7 @@ const AutocompleteRow = memo(function AutocompleteRow({
       <HighlightedText
         text={label}
         ranges={labelMatches}
-        style={hasSecondaryText ? styles.itemLabel : styles.itemLabelExpanded}
+        style={hasSecondaryText ? styles.itemLabel : [styles.itemLabel, styles.itemLabelExpanded]}
         numberOfLines={1}
       />
       {argumentHint ? (
@@ -152,7 +160,14 @@ const AutocompleteRow = memo(function AutocompleteRow({
         </Text>
       ) : null}
       {hasSecondaryText ? (
-        <Text style={styles.itemDescription} numberOfLines={1}>
+        <Text
+          style={
+            option.descriptionMono
+              ? [styles.itemDescription, styles.itemDescriptionMono]
+              : styles.itemDescription
+          }
+          numberOfLines={1}
+        >
           {description ?? ""}
         </Text>
       ) : null}
@@ -390,13 +405,13 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     // Keep a complete selectable row (36), list padding (8), and borders (2).
     minHeight: 46,
-    backgroundColor: theme.colors.popover,
+    backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor:
       theme.chrome.controlBorderWidth > 0
         ? theme.chrome.controlBorderColor
         : theme.colors.borderAccent,
-    borderRadius: theme.borderRadius.xl,
+    borderRadius: theme.borderRadius.lg,
     overflow: "hidden",
     ...theme.shadow.md,
     ...theme.chrome.controlShadow,
@@ -416,10 +431,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: theme.borderRadius.md,
   },
   itemActive: {
-    backgroundColor: theme.colors.interactionHighlight,
+    backgroundColor: theme.colors.surface2,
   },
   itemIcon: {
     width: 16,
@@ -437,9 +452,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   itemLabelExpanded: {
     flex: 1,
     minWidth: 0,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
+    maxWidth: "100%",
   },
   itemArgumentHint: {
     flexShrink: 0,
@@ -453,6 +466,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  itemDescriptionMono: {
+    fontFamily: theme.fontFamily.mono,
   },
   itemTag: {
     flexShrink: 0,

@@ -402,7 +402,6 @@ export function buildHostAgentMentionCandidates(input: {
 function mapRankedMentionToOption(
   ranked: RankedStudioMention,
   mention: FileMentionRange,
-  t: TFunction,
 ): AgentAutocompleteOption {
   const { candidate, labelMatches } = ranked;
   const highlights = labelMatches.length > 0 ? labelMatches : undefined;
@@ -414,10 +413,6 @@ function mapRankedMentionToOption(
         label: candidate.path,
         labelMatches: highlights,
         icon: candidate.kind,
-        tag:
-          candidate.kind === "directory"
-            ? t("agentAutocomplete.folderTag")
-            : t("agentAutocomplete.fileTag"),
         entryPath: candidate.path,
         candidate,
         mention,
@@ -428,12 +423,8 @@ function mapRankedMentionToOption(
         id: `member:${candidate.id}`,
         label: candidate.label,
         labelMatches: highlights,
-        icon: "member",
+        icon: candidate.kind === "assistant" ? "assistant" : "member",
         description: candidate.subtitle ?? candidate.address,
-        tag:
-          candidate.kind === "assistant"
-            ? t("agentAutocomplete.assistantTag")
-            : t("agentAutocomplete.memberTag"),
         candidate,
         mention,
       };
@@ -443,28 +434,26 @@ function mapRankedMentionToOption(
         id: `session:${candidate.kind}:${candidate.id}`,
         label: candidate.title,
         labelMatches: highlights,
-        icon: "session",
+        icon: candidate.kind === "task" ? "task" : "session",
         description: candidate.subtitle,
-        tag:
-          candidate.kind === "task"
-            ? t("agentAutocomplete.taskTag")
-            : t("agentAutocomplete.sessionTag"),
         candidate,
         mention,
       };
-    case "model_ref":
+    case "model_ref": {
+      const showModelId = candidate.modelId !== candidate.modelLabel;
       return {
         type: "model_ref",
         id: `model:${candidate.provider}/${candidate.modelId}`,
         label: candidate.modelLabel,
         labelMatches: highlights,
         icon: "model",
-        description:
-          candidate.modelId !== candidate.modelLabel ? candidate.modelId : candidate.description,
+        description: showModelId ? candidate.modelId : candidate.description,
+        descriptionMono: showModelId,
         tag: candidate.providerLabel,
         candidate,
         mention,
       };
+    }
   }
 }
 
@@ -538,7 +527,7 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
       models: input.mentionModels,
     });
     return orderAutocompleteOptions(rankedMentions).map((ranked) =>
-      mapRankedMentionToOption(ranked, activeFileMention, input.t),
+      mapRankedMentionToOption(ranked, activeFileMention),
     );
   }
 

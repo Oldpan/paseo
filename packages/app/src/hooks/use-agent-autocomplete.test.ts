@@ -407,13 +407,16 @@ describe("useAgentAutocomplete unified @ mentions", () => {
 
     const icons = new Set(result.current.options.map((opt) => opt.icon));
     expect(icons.has("member")).toBe(true);
+    expect(icons.has("assistant")).toBe(true);
     expect(icons.has("file")).toBe(true);
     expect(icons.has("directory")).toBe(true);
     expect(icons.has("session")).toBe(true);
+    expect(icons.has("task")).toBe(true);
     expect(icons.has("model")).toBe(true);
 
-    // Member (workspace agent) -> @<label> (<address>)
+    // Member (workspace agent) -> @<label> (<address>), no redundant tag
     const memberOption = requireOption(result.current.options, "member", "codex");
+    expect(memberOption.tag).toBeUndefined();
     act(() => {
       result.current.onSelectOption(memberOption, {
         text: "ask @",
@@ -422,8 +425,9 @@ describe("useAgentAutocomplete unified @ mentions", () => {
     });
     expect(setUserInput).toHaveBeenLastCalledWith("ask @codex (Mac/paseo/codex) ");
 
-    // Member (assistant) -> @<label>
-    const assistantOption = requireOption(result.current.options, "member", "Sky");
+    // Member (assistant) -> @<label>, distinct singular icon, no redundant tag
+    const assistantOption = requireOption(result.current.options, "assistant", "Sky");
+    expect(assistantOption.tag).toBeUndefined();
     act(() => {
       result.current.onSelectOption(assistantOption, {
         text: "ping @",
@@ -432,8 +436,9 @@ describe("useAgentAutocomplete unified @ mentions", () => {
     });
     expect(setUserInput).toHaveBeenLastCalledWith("ping @Sky ");
 
-    // File -> quoted path
+    // File -> quoted path, no redundant tag
     const fileOption = requireOption(result.current.options, "file", "src/app.tsx");
+    expect(fileOption.tag).toBeUndefined();
     act(() => {
       result.current.onSelectOption(fileOption, {
         text: "read @",
@@ -442,8 +447,9 @@ describe("useAgentAutocomplete unified @ mentions", () => {
     });
     expect(setUserInput).toHaveBeenLastCalledWith('read "src/app.tsx"');
 
-    // Task -> [task:<id> "<title>"]
-    const taskOption = requireOption(result.current.options, "session", "Audit auth");
+    // Task -> [task:<id> "<title>"], distinct task icon, no redundant tag
+    const taskOption = requireOption(result.current.options, "task", "Audit auth");
+    expect(taskOption.tag).toBeUndefined();
     act(() => {
       result.current.onSelectOption(taskOption, {
         text: "see @",
@@ -452,8 +458,9 @@ describe("useAgentAutocomplete unified @ mentions", () => {
     });
     expect(setUserInput).toHaveBeenLastCalledWith('see [task:task-9 "Audit auth"] ');
 
-    // Agent session -> [session:<id> "<title>"]
+    // Agent session -> [session:<id> "<title>"], no redundant tag
     const sessionOption = requireOption(result.current.options, "session", "Fix tests");
+    expect(sessionOption.tag).toBeUndefined();
     act(() => {
       result.current.onSelectOption(sessionOption, {
         text: "compare @",
@@ -462,8 +469,11 @@ describe("useAgentAutocomplete unified @ mentions", () => {
     });
     expect(setUserInput).toHaveBeenLastCalledWith('compare [session:ag-other "Fix tests"] ');
 
-    // Model -> @<provider>/<modelId>
+    // Model -> @<provider>/<modelId>, provider tag + monospace model id description
     const modelOption = requireOption(result.current.options, "model", "GPT-5.4");
+    expect(modelOption.tag).toBe("Codex");
+    expect(modelOption.description).toBe("gpt-5.4");
+    expect(modelOption.descriptionMono).toBe(true);
     act(() => {
       result.current.onSelectOption(modelOption, {
         text: "use @",
@@ -496,7 +506,9 @@ describe("useAgentAutocomplete unified @ mentions", () => {
 
     expect(result.current.isVisible).toBe(true);
     expect(result.current.status).toBeNull();
-    expect(result.current.options.every((opt) => opt.icon === "member")).toBe(true);
+    expect(
+      result.current.options.every((opt) => opt.icon === "member" || opt.icon === "assistant"),
+    ).toBe(true);
     expect(mockGetDirectorySuggestions).not.toHaveBeenCalled();
 
     act(() => {
