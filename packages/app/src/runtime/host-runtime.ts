@@ -2516,8 +2516,10 @@ export class HostRuntimeStore {
     const observation = client.observeHosts();
     const apply = (directory: HostDirectory) => {
       if (this.hostObservations.get(serverId)?.client !== client) return;
+      const activeRoutedServerIds = new Set<string>();
       for (const target of directory.hosts) {
         if (!target.serverId || target.serverId === serverId) continue;
+        activeRoutedServerIds.add(target.serverId);
         const next = upsertHostConnectionInProfiles({
           profiles: this.hosts,
           serverId: target.serverId,
@@ -2537,6 +2539,15 @@ export class HostRuntimeStore {
             target.serverId,
             this.acquireDirectoryDemand(target.serverId),
           );
+      }
+      const routeConnectionId = `via:${serverId}`;
+      for (const candidate of this.hosts) {
+        if (candidate.serverId === serverId || activeRoutedServerIds.has(candidate.serverId)) {
+          continue;
+        }
+        if (candidate.connections.some((conn) => conn.id === routeConnectionId)) {
+          void this.removeConnection(candidate.serverId, routeConnectionId);
+        }
       }
     };
     const unsubscribe = observation.subscribe({

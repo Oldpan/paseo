@@ -766,8 +766,8 @@ function pavraChrome(palette: PavraPalette, _scheme?: "light" | "dark"): ThemeCh
     userBubble: {
       background: palette.msgBubbleHighlight,
       foreground: palette.userBubbleInk,
-      borderWidth: BORDER_WIDTH[1],
-      borderColor: palette.retroBorder,
+      borderWidth: 0,
+      borderColor: "transparent",
     },
     headerRule: { width: BORDER_WIDTH[1], color: palette.dividerLine },
     pillRadius: BORDER_RADIUS.full,

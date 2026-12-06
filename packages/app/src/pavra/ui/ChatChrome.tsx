@@ -1,3 +1,10 @@
+import {
+  MenuItem,
+  MenuRoot,
+  MenuSeparator,
+  MenuSurface,
+  useMenuContext,
+} from "@/components/ui/menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 // Presentation extracted/adapted from Bigbang Chat.tsx MessageRow and header.
@@ -16,7 +23,7 @@ import { Pressable, Text, View } from "react-native";
 import type { ForwardedFrom } from "../../../../../extensions/pavra/shared/contracts";
 import { formatForwardedBadge } from "../chat-actions";
 import { usePhoneControlStore } from "../phone-control";
-import { AgentAvatar, StatusDot, UserAvatar } from "./avatars";
+import { AgentAvatar, StatusDot } from "./avatars";
 import { shouldCollapseLongMessage } from "./EmptyState";
 import type { ParsedFileRef } from "./fileRefParser";
 import { GlobalSearchButton } from "./GlobalSearchModal";
@@ -553,7 +560,7 @@ function SideActionIcon({
         return {
           width: 26,
           height: 26,
-          borderRadius: 6,
+          borderRadius: 999,
           backgroundColor: hovered ? t.surfaceHover : "transparent",
           alignItems: "center",
           justifyContent: "center",
@@ -571,69 +578,97 @@ function SideActionIcon({
 
 export const QUICK_REACTION_EMOJIS = ["👍", "❤️", "🔥", "🎉", "👀"] as const;
 
+function MessageMoreTrigger() {
+  const { palette: t } = useTheme();
+  const ctx = useMenuContext("MessageMoreTrigger");
+  return (
+    <Pressable
+      ref={ctx.triggerRef}
+      collapsable={false}
+      role="button"
+      accessibilityLabel="More actions"
+      accessibilityState={{ expanded: ctx.open }}
+      onPress={() => {
+        ctx.setAnchorRect(null);
+        ctx.setOpen(!ctx.open);
+      }}
+      style={(state) => {
+        const hovered = Boolean((state as { hovered?: boolean }).hovered);
+        return {
+          width: 26,
+          height: 26,
+          borderRadius: 999,
+          backgroundColor: hovered || ctx.open ? t.surfaceHover : "transparent",
+          alignItems: "center",
+          justifyContent: "center",
+          ...webTransition("background-color 120ms ease, opacity 120ms ease"),
+        };
+      }}
+    >
+      {(state) => {
+        const hovered = Boolean((state as { hovered?: boolean }).hovered);
+        return <MoreIcon color={hovered || ctx.open ? t.textPrimary : t.textMuted} size={14} />;
+      }}
+    </Pressable>
+  );
+}
+
 function MessageSideActions({
   visible,
   copied,
   content,
   user,
-  saved,
+  compact,
   onCopied,
   onReact,
-  onQuote,
   onReply,
-  onOpenProcess,
-  onToggleSave,
-  onForward,
-  onPromoteToTask,
-  onSavePlaybook,
-  onToggleMenu,
 }: {
   visible: boolean;
   copied: boolean;
   content: string;
   user: boolean;
-  saved?: boolean;
+  compact: boolean;
   onCopied(copied: boolean): void;
   onReact?: (emoji: string) => void;
-  onQuote?: () => void;
   onReply?: () => void;
-  onOpenProcess?: () => void;
-  onToggleSave?: () => void;
-  onForward?: () => void;
-  onPromoteToTask?: () => void;
-  onSavePlaybook?: () => void;
-  onToggleMenu(): void;
 }) {
-  const { palette: t, name } = useTheme();
+  const { palette: t } = useTheme();
+  const menuCtx = useMenuContext("MessageSideActions");
   if (!isWeb) return null;
   return (
     <View
       testID="message-side-actions"
       pointerEvents={visible ? "auto" : "none"}
-      style={[
-        {
-          display: visible ? "flex" : "none",
-          position: "absolute",
-          top: -14,
-          ...(user ? { right: 4 } : { left: 4 }),
-          zIndex: 20,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 2,
-          paddingHorizontal: 4,
-          paddingVertical: 2,
-          borderRadius: 8,
-          borderWidth: 1,
-          borderColor: t.retroBorder,
-          backgroundColor: t.surfaceElevated,
-          opacity: visible ? 1 : 0,
-          ...webTransition("opacity 140ms ease"),
-        },
-        ctrlShadow(t, name),
-      ]}
+      style={
+        compact
+          ? {
+              display: visible ? "flex" : "none",
+              marginTop: 4,
+              alignSelf: user ? "flex-end" : "flex-start",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              opacity: visible ? 1 : 0,
+              ...webTransition("opacity 140ms ease"),
+            }
+          : {
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 2,
+              flexShrink: 0,
+              opacity: visible ? 1 : 0,
+              ...webTransition("opacity 140ms ease"),
+            }
+      }
     >
       {onReact ? (
-        <SideActionIcon label="Add reaction" onPress={onToggleMenu}>
+        <SideActionIcon
+          label="Add reaction"
+          onPress={() => {
+            menuCtx.setAnchorRect(null);
+            menuCtx.setOpen(!menuCtx.open);
+          }}
+        >
           {(color) => <SmilePlusIcon color={color} size={14} />}
         </SideActionIcon>
       ) : null}
@@ -654,47 +689,78 @@ function MessageSideActions({
           {(color) => <ChatIcon color={color} size={14} />}
         </SideActionIcon>
       ) : null}
-      {onQuote ? (
-        <SideActionIcon label="Quote message" onPress={onQuote}>
-          {(color) => <QuoteIcon color={color} size={14} />}
-        </SideActionIcon>
-      ) : null}
-      {onToggleSave ? (
-        <SideActionIcon label={saved ? "Remove bookmark" : "Save message"} onPress={onToggleSave}>
-          {(color) => (
-            <BookmarkIcon color={saved ? t.brandAccent : color} size={14} filled={saved} />
-          )}
-        </SideActionIcon>
-      ) : null}
-      {onForward ? (
-        <SideActionIcon label="Forward message" onPress={onForward}>
-          {(color) => <ForwardIcon color={color} size={14} />}
-        </SideActionIcon>
-      ) : null}
-      {onPromoteToTask ? (
-        <SideActionIcon label="Promote to task" onPress={onPromoteToTask}>
-          {(color) => <BriefcaseIcon color={color} size={14} />}
-        </SideActionIcon>
-      ) : null}
-      {!user && onSavePlaybook ? (
-        <SideActionIcon label="Save as playbook" onPress={onSavePlaybook}>
-          {(color) => <FileTextIcon color={color} size={14} />}
-        </SideActionIcon>
-      ) : null}
-      {!user && onOpenProcess ? (
-        <SideActionIcon label="View process" onPress={onOpenProcess}>
-          {(color) => <ActivityIcon color={color} size={14} />}
-        </SideActionIcon>
-      ) : null}
-      <SideActionIcon label="More actions" onPress={onToggleMenu}>
-        {(color) => <MoreIcon color={color} size={14} />}
-      </SideActionIcon>
+      <MessageMoreTrigger />
     </View>
+  );
+}
+
+function MessageQuickReactionsBar({
+  id,
+  reactions,
+  onReact,
+}: {
+  id: string;
+  reactions?: Record<string, string[]>;
+  onReact: (emoji: string) => void;
+}) {
+  const { palette: t } = useTheme();
+  const ctx = useMenuContext("MessageQuickReactionsBar");
+  return (
+    <>
+      <View
+        testID={`message-quick-reactions-${id}`}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 4,
+          paddingHorizontal: 10,
+          paddingVertical: 6,
+        }}
+      >
+        {QUICK_REACTION_EMOJIS.map((emoji) => {
+          const active = Boolean(reactions?.[emoji]?.includes("user"));
+          return (
+            <Pressable
+              key={emoji}
+              testID={`message-react-${id}-${emoji}`}
+              role="menuitem"
+              accessibilityLabel={`React with ${emoji}`}
+              accessibilityState={{ selected: active }}
+              onPress={() => {
+                ctx.selectItem(() => onReact(emoji), true);
+              }}
+              style={(state) => {
+                const hovered = Boolean((state as { hovered?: boolean }).hovered);
+                return {
+                  width: 30,
+                  height: 30,
+                  borderRadius: 8,
+                  borderWidth: active ? 1 : 0,
+                  borderColor: active ? t.brandAccent : "transparent",
+                  backgroundColor: active
+                    ? t.brandAccentMuted
+                    : hovered
+                      ? t.surfaceHover
+                      : "transparent",
+                  alignItems: "center",
+                  justifyContent: "center",
+                };
+              }}
+            >
+              <Text style={type(t.textPrimary, 15)}>{emoji}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <MenuSeparator />
+    </>
   );
 }
 
 export function MessageContextMenu({
   id,
+  sender,
   user,
   copied,
   content,
@@ -709,9 +775,9 @@ export function MessageContextMenu({
   onForward,
   onPromoteToTask,
   onSavePlaybook,
-  onClose,
 }: {
   id: string;
+  sender?: string;
   user: boolean;
   copied: boolean;
   content: string;
@@ -726,207 +792,101 @@ export function MessageContextMenu({
   onForward?: () => void;
   onPromoteToTask?: () => void;
   onSavePlaybook?: () => void;
-  onClose(): void;
+  onClose?: () => void;
 }) {
-  const { palette: t, name } = useTheme();
-  const itemStyle = {
-    flexDirection: "row" as const,
-    alignItems: "center" as const,
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 8,
-  };
+  const { palette: t } = useTheme();
+  const copyLabel = copied ? "Copied" : "Copy message";
+  const saveLabel = saved ? "Remove bookmark" : "Save message";
   return (
-    <View
+    <MenuSurface
       testID={`message-context-menu-${id}`}
-      role="menu"
-      style={[
-        {
-          marginTop: 6,
-          minWidth: 168,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: t.retroBorder,
-          backgroundColor: t.surfaceElevated,
-          padding: 4,
-          gap: 2,
-          alignSelf: user ? "flex-end" : "flex-start",
-          zIndex: 30,
-        },
-        ctrlShadow(t, name),
-      ]}
+      side="bottom"
+      align={user ? "start" : "end"}
+      offset={6}
+      minWidth={196}
+      sheetTitle={user ? "Message actions" : (sender ?? "Message actions")}
     >
       {onReact ? (
-        <View
-          testID={`message-quick-reactions-${id}`}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 4,
-            paddingHorizontal: 6,
-            paddingVertical: 4,
-            borderBottomWidth: 1,
-            borderBottomColor: t.dividerLine,
-            marginBottom: 2,
-          }}
-        >
-          {QUICK_REACTION_EMOJIS.map((emoji) => {
-            const active = Boolean(reactions?.[emoji]?.includes("user"));
-            return (
-              <Pressable
-                key={emoji}
-                testID={`message-react-${id}-${emoji}`}
-                role="menuitem"
-                accessibilityLabel={`React with ${emoji}`}
-                accessibilityState={{ selected: active }}
-                onPress={() => {
-                  onReact(emoji);
-                  onClose();
-                }}
-                style={{
-                  width: 28,
-                  height: 28,
-                  borderRadius: 8,
-                  borderWidth: active ? 1 : 0,
-                  borderColor: active ? t.brandAccent : "transparent",
-                  backgroundColor: active ? t.brandAccentMuted : "transparent",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Text style={type(t.textPrimary, 14)}>{emoji}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <MessageQuickReactionsBar id={id} reactions={reactions} onReact={onReact} />
       ) : null}
-      <Pressable
-        role="menuitem"
-        accessibilityLabel={copied ? "Copied" : "Copy message"}
-        onPress={() => {
+      <MenuItem
+        leading={
+          copied ? (
+            <CheckIcon color={t.success} size={14} />
+          ) : (
+            <CopyIcon color={t.textSecondary} size={14} />
+          )
+        }
+        onSelect={() => {
           void copyText(content).then((status) => {
             onCopied(status === "copied");
-            return onClose();
+            return undefined;
           });
         }}
-        style={itemStyle}
       >
-        {copied ? (
-          <CheckIcon color={t.success} size={14} />
-        ) : (
-          <CopyIcon color={t.textSecondary} size={14} />
-        )}
-        <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>
-          {copied ? "Copied" : "Copy message"}
-        </Text>
-      </Pressable>
+        {copyLabel}
+      </MenuItem>
       {onReply ? (
-        <Pressable
-          role="menuitem"
-          accessibilityLabel="Reply in thread"
-          onPress={() => {
-            onClose();
-            onReply();
-          }}
-          style={itemStyle}
-        >
-          <ChatIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>Reply in thread</Text>
-        </Pressable>
+        <MenuItem leading={<ChatIcon color={t.textSecondary} size={14} />} onSelect={onReply}>
+          Reply in thread
+        </MenuItem>
       ) : null}
       {onQuote ? (
-        <Pressable
-          role="menuitem"
-          accessibilityLabel="Quote message"
-          onPress={() => {
-            onClose();
-            onQuote();
-          }}
-          style={itemStyle}
-        >
-          <QuoteIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>Quote message</Text>
-        </Pressable>
+        <MenuItem leading={<QuoteIcon color={t.textSecondary} size={14} />} onSelect={onQuote}>
+          Quote message
+        </MenuItem>
       ) : null}
       {onToggleSave ? (
-        <Pressable
+        <MenuItem
           testID={`message-save-${id}`}
-          role="menuitem"
-          accessibilityLabel={saved ? "Remove bookmark" : "Save message"}
-          onPress={() => {
-            onClose();
-            onToggleSave();
-          }}
-          style={itemStyle}
+          leading={
+            <BookmarkIcon
+              color={saved ? t.brandAccent : t.textSecondary}
+              size={14}
+              filled={saved}
+            />
+          }
+          onSelect={onToggleSave}
         >
-          <BookmarkIcon color={saved ? t.brandAccent : t.textSecondary} size={14} filled={saved} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>
-            {saved ? "Remove bookmark" : "Save message"}
-          </Text>
-        </Pressable>
+          {saveLabel}
+        </MenuItem>
       ) : null}
       {onForward ? (
-        <Pressable
+        <MenuItem
           testID={`message-forward-${id}`}
-          role="menuitem"
-          accessibilityLabel="Forward message"
-          onPress={() => {
-            onClose();
-            onForward();
-          }}
-          style={itemStyle}
+          leading={<ForwardIcon color={t.textSecondary} size={14} />}
+          onSelect={onForward}
         >
-          <ForwardIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>Forward message</Text>
-        </Pressable>
+          Forward message
+        </MenuItem>
       ) : null}
       {onPromoteToTask ? (
-        <Pressable
+        <MenuItem
           testID={`message-promote-task-${id}`}
-          role="menuitem"
-          accessibilityLabel="Promote to task"
-          onPress={() => {
-            onClose();
-            onPromoteToTask();
-          }}
-          style={itemStyle}
+          leading={<BriefcaseIcon color={t.textSecondary} size={14} />}
+          onSelect={onPromoteToTask}
         >
-          <BriefcaseIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>Promote to task</Text>
-        </Pressable>
+          Promote to task
+        </MenuItem>
       ) : null}
       {!user && onSavePlaybook ? (
-        <Pressable
+        <MenuItem
           testID={`message-save-playbook-${id}`}
-          role="menuitem"
-          accessibilityLabel="Save as playbook"
-          onPress={() => {
-            onClose();
-            onSavePlaybook();
-          }}
-          style={itemStyle}
+          leading={<FileTextIcon color={t.textSecondary} size={14} />}
+          onSelect={onSavePlaybook}
         >
-          <FileTextIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>Save as playbook</Text>
-        </Pressable>
+          Save as playbook
+        </MenuItem>
       ) : null}
       {!user && onOpenProcess ? (
-        <Pressable
-          role="menuitem"
-          accessibilityLabel="View process"
-          onPress={() => {
-            onClose();
-            onOpenProcess();
-          }}
-          style={itemStyle}
+        <MenuItem
+          leading={<ActivityIcon color={t.textSecondary} size={14} />}
+          onSelect={onOpenProcess}
         >
-          <ActivityIcon color={t.textSecondary} size={14} />
-          <Text style={type(t.textPrimary, 12, { fontWeight: "600" })}>View process</Text>
-        </Pressable>
+          View process
+        </MenuItem>
       ) : null}
-    </View>
+    </MenuSurface>
   );
 }
 
@@ -1018,6 +978,7 @@ function MessageFooterChips({ replyCount, onReply }: { replyCount: number; onRep
 function MessageHeaderRow({
   id,
   sender,
+  user,
   alignment,
   routineBadge,
   forwardedLabel,
@@ -1025,12 +986,15 @@ function MessageHeaderRow({
 }: {
   id: string;
   sender: string;
+  user?: boolean;
   alignment: "flex-start" | "flex-end";
   routineBadge?: string;
   forwardedLabel: string | null;
   saved?: boolean;
 }) {
   const { palette: t } = useTheme();
+  const hasBadges = Boolean(routineBadge || forwardedLabel || saved);
+  if (user && !hasBadges) return null;
   return (
     <View
       style={{
@@ -1043,7 +1007,9 @@ function MessageHeaderRow({
         width: "100%",
       }}
     >
-      <Text style={type(t.textPrimary, 15, { fontWeight: "600", flexShrink: 1 })}>{sender}</Text>
+      {!user ? (
+        <Text style={type(t.textPrimary, 15, { fontWeight: "600", flexShrink: 1 })}>{sender}</Text>
+      ) : null}
       {routineBadge ? (
         <View
           testID={`routine-badge-${id}`}
@@ -1123,6 +1089,102 @@ function MessageHighlightRing({ id, highlighted }: { id: string; highlighted?: b
   );
 }
 
+function readEventAnchorRect(
+  event: unknown,
+): { x: number; y: number; width: number; height: number } | null {
+  if (typeof event !== "object" || event === null) return null;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  const source = typeof nativeEvent === "object" && nativeEvent !== null ? nativeEvent : event;
+  const x = Reflect.get(source, "clientX") ?? Reflect.get(source, "pageX");
+  const y = Reflect.get(source, "clientY") ?? Reflect.get(source, "pageY");
+  return typeof x === "number" && typeof y === "number" ? { x, y, width: 1, height: 1 } : null;
+}
+
+function MessageBubbleRow({
+  sender,
+  user,
+  compact,
+  alignment,
+  sideActions,
+  children,
+}: {
+  sender: string;
+  user: boolean;
+  compact: boolean;
+  alignment: "flex-start" | "flex-end";
+  sideActions: ReactNode;
+  children: ReactNode;
+}) {
+  const { palette: t, name } = useTheme();
+  const menuCtx = useMenuContext("MessageBubbleRow");
+  const openPointMenu = (event: unknown) => {
+    menuCtx.setAnchorRect(readEventAnchorRect(event));
+    menuCtx.setOpen(true);
+  };
+  const openCenteredMenu = () => {
+    menuCtx.setAnchorRect(null);
+    menuCtx.setOpen(!menuCtx.open);
+  };
+  const webContextMenuProps = isWeb
+    ? ({
+        onContextMenu: (event: { preventDefault?: () => void }) => {
+          event.preventDefault?.();
+          openPointMenu(event);
+        },
+      } as Record<string, unknown>)
+    : undefined;
+
+  return (
+    <>
+      <View
+        style={{
+          position: "relative",
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: alignment,
+          gap: compact ? 6 : 8,
+          maxWidth: "100%",
+        }}
+      >
+        {!compact && user ? sideActions : null}
+        <Pressable
+          accessibilityLabel={`Message from ${sender}`}
+          onPress={!isWeb || menuCtx.open ? openCenteredMenu : undefined}
+          onLongPress={
+            isWeb
+              ? undefined
+              : () => {
+                  menuCtx.setAnchorRect(null);
+                  menuCtx.setOpen(true);
+                }
+          }
+          delayLongPress={isWeb ? undefined : 280}
+          {...webContextMenuProps}
+          style={{ position: "relative", flexShrink: 1, maxWidth: compact ? "100%" : "82%" }}
+        >
+          <View
+            style={[
+              {
+                maxWidth: "100%",
+                borderRadius: 18,
+                borderWidth: 0,
+                backgroundColor: user ? t.msgBubbleHighlight : t.msgBubble,
+                paddingHorizontal: 16,
+                paddingVertical: 12,
+              },
+              bubbleShadow(t, name),
+            ]}
+          >
+            {children}
+          </View>
+        </Pressable>
+        {!compact && !user ? sideActions : null}
+      </View>
+      {compact ? sideActions : null}
+    </>
+  );
+}
+
 export function ChatMessage({
   id,
   content,
@@ -1186,6 +1248,7 @@ export function ChatMessage({
   children?: ReactNode;
 }) {
   const { palette: t, name } = useTheme();
+  const compact = useIsCompactFormFactor();
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -1207,143 +1270,87 @@ export function ChatMessage({
 
   const alignment = user ? "flex-end" : "flex-start";
   const forwardedLabel = formatForwardedBadge(forwardedFrom);
-  const avatar = user ? (
-    <UserAvatar label="You" size={32} theme={t} name={name} />
-  ) : (
+  const avatar = !user ? (
     <AgentAvatar seed={seed} label={sender} size={32} theme={t} name={name} />
-  );
-  const webContextMenuProps = isWeb
-    ? ({
-        onContextMenu: (event: { preventDefault?: () => void }) => {
-          event.preventDefault?.();
-          setMenuOpen((prev) => !prev);
-        },
-      } as Record<string, unknown>)
-    : undefined;
+  ) : null;
   const sideActions = (
     <MessageSideActions
       visible={hovered || menuOpen}
       copied={copied}
       content={content}
       user={user}
-      saved={saved}
+      compact={compact}
       onCopied={setCopied}
       onReact={onReact}
-      onQuote={onQuote}
       onReply={onReply}
-      onOpenProcess={onOpenProcess}
-      onToggleSave={onToggleSave}
-      onForward={onForward}
-      onPromoteToTask={onPromoteToTask}
-      onSavePlaybook={onSavePlaybook}
-      onToggleMenu={() => setMenuOpen((prev) => !prev)}
     />
   );
   return (
-    <MessageSwipeReveal createdAt={createdAt} side={user ? "start" : "end"}>
-      <View
-        testID={`message-${id}`}
-        onPointerEnter={showChrome}
-        onPointerLeave={hideChrome}
-        style={{
-          position: "relative",
-          flexDirection: "row",
-          justifyContent: alignment,
-          alignItems: "flex-start",
-          gap: 10,
-          paddingHorizontal: 4,
-          paddingVertical: 6,
-          maxWidth: "100%",
-        }}
-      >
-        <MessageHighlightRing id={id} highlighted={highlighted} />
-        {!user ? avatar : null}
+    <MenuRoot open={menuOpen} onOpenChange={setMenuOpen} compactMode="sheet">
+      <MessageSwipeReveal createdAt={createdAt} side={user ? "start" : "end"}>
         <View
+          testID={`message-${id}`}
+          onPointerEnter={showChrome}
+          onPointerLeave={hideChrome}
           style={{
-            flex: 1,
-            minWidth: 0,
+            position: "relative",
+            flexDirection: "row",
+            justifyContent: alignment,
+            alignItems: "flex-start",
+            gap: 10,
+            paddingHorizontal: 4,
+            paddingVertical: 6,
             maxWidth: "100%",
-            alignItems: alignment,
           }}
         >
-          <MessageHeaderRow
-            id={id}
-            sender={sender}
-            alignment={alignment}
-            routineBadge={routineBadge}
-            forwardedLabel={forwardedLabel}
-            saved={saved}
-          />
+          <MessageHighlightRing id={id} highlighted={highlighted} />
+          {avatar}
           <View
             style={{
-              position: "relative",
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: alignment,
-              gap: 6,
+              flex: 1,
+              minWidth: 0,
               maxWidth: "100%",
+              alignItems: alignment,
             }}
           >
-            {user ? sideActions : null}
-            <Pressable
-              accessibilityLabel={`Message from ${sender}`}
-              onPress={
-                !isWeb || menuOpen
-                  ? () => {
-                      setMenuOpen((prev) => !prev);
-                    }
-                  : undefined
-              }
-              onLongPress={
-                isWeb
-                  ? undefined
-                  : () => {
-                      setMenuOpen(true);
-                    }
-              }
-              delayLongPress={isWeb ? undefined : 280}
-              {...webContextMenuProps}
-              style={{ position: "relative", flexShrink: 1, maxWidth: "100%" }}
-            >
-              <View
-                style={[
-                  {
-                    maxWidth: "100%",
-                    borderRadius: 16,
-                    borderWidth: 1,
-                    borderColor: t.retroBorder,
-                    backgroundColor: user ? t.msgBubbleHighlight : t.msgBubble,
-                    paddingHorizontal: 10,
-                    paddingVertical: 6,
-                  },
-                  bubbleShadow(t, name),
-                ]}
-              >
-                <MessageBody
-                  id={id}
-                  content={content}
-                  user={user}
-                  quote={quote}
-                  workspaceCwd={workspaceCwd}
-                  onPressFileRef={onPressFileRef}
-                  onOpenPortPreview={onOpenPortPreview}
-                  onQuoteTableSelection={onQuoteTableSelection}
-                />
-              </View>
-            </Pressable>
-            {!user ? sideActions : null}
-          </View>
-          <MessageReactionPills id={id} user={user} reactions={reactions} onReact={onReact} />
-          {!user && provenance ? (
-            <ProvenanceChip
-              testID={`provenance-chip-${id}`}
-              provenance={provenance}
-              onPress={onOpenProcess}
+            <MessageHeaderRow
+              id={id}
+              sender={sender}
+              user={user}
+              alignment={alignment}
+              routineBadge={routineBadge}
+              forwardedLabel={forwardedLabel}
+              saved={saved}
             />
-          ) : null}
-          {menuOpen ? (
+            <MessageBubbleRow
+              sender={sender}
+              user={user}
+              compact={compact}
+              alignment={alignment}
+              sideActions={sideActions}
+            >
+              <MessageBody
+                id={id}
+                content={content}
+                user={user}
+                quote={quote}
+                workspaceCwd={workspaceCwd}
+                onPressFileRef={onPressFileRef}
+                onOpenPortPreview={onOpenPortPreview}
+                onQuoteTableSelection={onQuoteTableSelection}
+              />
+            </MessageBubbleRow>
+            <MessageReactionPills id={id} user={user} reactions={reactions} onReact={onReact} />
+            {!user && provenance ? (
+              <ProvenanceChip
+                testID={`provenance-chip-${id}`}
+                provenance={provenance}
+                onPress={onOpenProcess}
+              />
+            ) : null}
             <MessageContextMenu
               id={id}
+              sender={sender}
               user={user}
               copied={copied}
               content={content}
@@ -1358,15 +1365,13 @@ export function ChatMessage({
               onForward={onForward}
               onPromoteToTask={onPromoteToTask}
               onSavePlaybook={onSavePlaybook}
-              onClose={() => setMenuOpen(false)}
             />
-          ) : null}
-          {children}
-          <MessageFooterChips replyCount={replyCount} onReply={onReply} />
+            {children}
+            <MessageFooterChips replyCount={replyCount} onReply={onReply} />
+          </View>
         </View>
-        {user ? avatar : null}
-      </View>
-    </MessageSwipeReveal>
+      </MessageSwipeReveal>
+    </MenuRoot>
   );
 }
 /** The message a reply answers: sender and a short excerpt, set off by a rule on the left. */
@@ -1400,7 +1405,7 @@ function MessageBody({
     <>
       {quote ? <QuoteBlock id={id} quote={quote} user={user} /> : null}
       {user ? (
-        <Text selectable style={type(t.userBubbleInk, 14, { lineHeight: 20 })}>
+        <Text selectable style={type(t.userBubbleInk, 15, { lineHeight: 22 })}>
           {displayedContent}
         </Text>
       ) : (
@@ -1465,7 +1470,7 @@ function QuoteBlock({
       testID={`quote-${id}`}
       style={{
         borderLeftWidth: 3,
-        borderLeftColor: t.retroBorder,
+        borderLeftColor: user ? "rgba(255, 255, 255, 0.45)" : t.retroBorder,
         paddingLeft: 8,
         marginBottom: 6,
         gap: 1,

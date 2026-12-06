@@ -121,33 +121,33 @@ describe("Theme chrome", () => {
     }
   });
 
-  it("draws the Pavra themes from the Pavra warm-minimal palette", () => {
+  it("draws the Pavra themes from the Pavra Muse-aligned palette", () => {
     expect(pavraDarkTheme.colors).toMatchObject({
-      surface0: "#121110",
-      foreground: "#f2ecdb",
-      accent: "#E0B456",
-      accentForeground: "#131007",
+      surface0: "#18181A",
+      foreground: "#F4F4F6",
+      accent: "#9559D7",
+      accentForeground: "#FFFFFF",
     });
     expect(pavraDarkTheme.chrome).toMatchObject({
       controlBorderWidth: 1,
       controlShadow: {},
       bubbleShadow: {},
-      userBubble: { background: "#2B2419", foreground: "#F2ECDB", borderWidth: 1 },
-      headerRule: { width: 1, color: "rgba(242, 236, 219, 0.08)" },
-      activeTab: { background: "#E0B456", foreground: "#131007" },
+      userBubble: { background: "#9559D7", foreground: "#FFFFFF", borderWidth: 0 },
+      headerRule: { width: 1, color: "rgba(255, 255, 255, 0.07)" },
+      activeTab: { background: "#9559D7", foreground: "#FFFFFF" },
     });
     expect(pavraLightTheme.colors).toMatchObject({
-      surface0: "#FAF8F5",
-      accent: "#C87D32",
-      accentBright: "#1d4ed8",
+      surface0: "#FFFFFF",
+      accent: "#8B46FF",
+      accentBright: "#7C3AED",
     });
     expect(pavraLightTheme.chrome).toMatchObject({
       controlBorderWidth: 1,
       controlShadow: {},
       bubbleShadow: {},
-      userBubble: { background: "#EDE6DA", foreground: "#1C1917", borderWidth: 1 },
-      headerRule: { width: 1, color: "rgba(28, 25, 23, 0.08)" },
-      activeTab: { background: "#C87D32", foreground: "#FFFFFF" },
+      userBubble: { background: "#8B46FF", foreground: "#FFFFFF", borderWidth: 0 },
+      headerRule: { width: 1, color: "rgba(24, 24, 27, 0.07)" },
+      activeTab: { background: "#8B46FF", foreground: "#FFFFFF" },
     });
   });
 
@@ -164,24 +164,26 @@ describe("Theme chrome", () => {
     ).toBe(true);
 
     expect(pavraPalettes.light).toMatchObject({
-      surfacePrimary: "#FAF8F5",
-      sidebarSurface: "#EFECE6",
-      msgBubbleHighlight: "#EDE6DA",
-      userBubbleInk: "#1C1917",
-      brandAccent: "#C87D32",
-      badgePink: "#C87D32",
+      surfacePrimary: "#FFFFFF",
+      sidebarSurface: "#F6F6F8",
+      msgBubble: "#F3F3F6",
+      msgBubbleHighlight: "#8B46FF",
+      userBubbleInk: "#FFFFFF",
+      brandAccent: "#8B46FF",
+      badgePink: "#8B46FF",
       onAccent: "#FFFFFF",
       onPink: "#FFFFFF",
     });
     expect(pavraPalettes.dark).toMatchObject({
-      surfacePrimary: "#121110",
-      sidebarSurface: "#121110",
-      msgBubbleHighlight: "#2B2419",
-      userBubbleInk: "#F2ECDB",
-      brandAccent: "#E0B456",
-      badgePink: "#E0B456",
-      onAccent: "#131007",
-      onPink: "#131007",
+      surfacePrimary: "#18181A",
+      sidebarSurface: "#131315",
+      msgBubble: "#1F1F21",
+      msgBubbleHighlight: "#9559D7",
+      userBubbleInk: "#FFFFFF",
+      brandAccent: "#9559D7",
+      badgePink: "#9559D7",
+      onAccent: "#FFFFFF",
+      onPink: "#FFFFFF",
     });
   });
 });
