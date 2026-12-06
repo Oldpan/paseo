@@ -107,6 +107,48 @@ describe("applyMutableProviderConfigToOverrides", () => {
       },
     });
   });
+
+  test("deletes env keys and clears optional fields when patch values are null", () => {
+    expect(
+      applyMutableProviderConfigToOverrides(
+        {
+          "my-claude": {
+            extends: "claude",
+            label: "My Claude",
+            description: "Custom proxy",
+            command: ["/opt/claude/bin/claude"],
+            env: {
+              ANTHROPIC_BASE_URL: "https://proxy.example.com",
+              ANTHROPIC_API_KEY: "sk-ant-secret",
+              EXTRA_VAR: "remove-me",
+            },
+          },
+        },
+        {
+          "my-claude": {
+            label: "My Claude Updated",
+            description: null,
+            command: null,
+            env: {
+              ANTHROPIC_BASE_URL: "https://new-proxy.example.com",
+              EXTRA_VAR: null,
+              ADDED_VAR: "1",
+            },
+          },
+        },
+      ),
+    ).toEqual({
+      "my-claude": {
+        extends: "claude",
+        label: "My Claude Updated",
+        env: {
+          ANTHROPIC_BASE_URL: "https://new-proxy.example.com",
+          ANTHROPIC_API_KEY: "sk-ant-secret",
+          ADDED_VAR: "1",
+        },
+      },
+    });
+  });
 });
 
 describe("DaemonConfigStore", () => {
@@ -1524,6 +1566,154 @@ describe("DaemonConfigStore", () => {
       description: "E2E ACP provider fixture",
       command: ["npx", "-y", "--version"],
       env: {},
+    });
+  });
+
+  test("patch creates custom derived providers, updates/deletes env keys and clears command/description, and removes cleanly", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+      metadataGeneration: { providers: [] },
+    });
+
+    const created = await store.patch({
+      providers: {
+        "my-codex": {
+          extends: "codex",
+          label: "My Codex",
+          description: "OpenAI-compatible relay",
+          command: ["/opt/codex-nightly"],
+          env: {
+            OPENAI_BASE_URL: "https://relay.example.com/v1",
+            OPENAI_API_KEY: "sk-secret",
+            TEMP_FLAG: "1",
+          },
+          additionalModels: [{ id: "custom-model", label: "Custom Model" }],
+        },
+      },
+    });
+
+    expect(created.providers["my-codex"]).toEqual({
+      extends: "codex",
+      label: "My Codex",
+      description: "OpenAI-compatible relay",
+      command: ["/opt/codex-nightly"],
+      env: {
+        OPENAI_BASE_URL: "https://relay.example.com/v1",
+        OPENAI_API_KEY: "sk-secret",
+        TEMP_FLAG: "1",
+      },
+      additionalModels: [{ id: "custom-model", label: "Custom Model" }],
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["my-codex"]).toEqual(
+      created.providers["my-codex"],
+    );
+
+    const edited = await store.patch({
+      providers: {
+        "my-codex": {
+          label: "My Codex v2",
+          description: null,
+          command: null,
+          env: {
+            OPENAI_BASE_URL: "https://relay-v2.example.com/v1",
+            TEMP_FLAG: null,
+          },
+        },
+      },
+    });
+
+    const expectedAfterEdit = {
+      extends: "codex",
+      label: "My Codex v2",
+      env: {
+        OPENAI_BASE_URL: "https://relay-v2.example.com/v1",
+        OPENAI_API_KEY: "sk-secret",
+      },
+      additionalModels: [{ id: "custom-model", label: "Custom Model" }],
+    };
+    expect(edited.providers["my-codex"]).toEqual(expectedAfterEdit);
+    expect(edited.providers["my-codex"]).not.toHaveProperty("description");
+    expect(edited.providers["my-codex"]).not.toHaveProperty("command");
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["my-codex"]).toEqual(
+      expectedAfterEdit,
+    );
+
+    // Deleting the remaining env keys removes `env` from both memory and config.json.
+    const clearedEnv = await store.patch({
+      providers: {
+        "my-codex": {
+          env: {
+            OPENAI_BASE_URL: null,
+            OPENAI_API_KEY: null,
+          },
+        },
+      },
+    });
+    expect(clearedEnv.providers["my-codex"]).toEqual({
+      extends: "codex",
+      label: "My Codex v2",
+      additionalModels: [{ id: "custom-model", label: "Custom Model" }],
+    });
+    expect(clearedEnv.providers["my-codex"]).not.toHaveProperty("env");
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["my-codex"]).not.toHaveProperty(
+      "env",
+    );
+
+    // Removing the custom provider clears both memory and config.json.
+    const removed = await store.patch({ removeProviders: ["my-codex"] });
+    expect(removed.providers["my-codex"]).toBeUndefined();
+    expect(loadPersistedConfig(paseoHome).agents?.providers).toBeUndefined();
+  });
+
+  test("patch rejects clearing command on an ACP provider and preserves state", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+      metadataGeneration: { providers: [] },
+    });
+
+    await store.patch({
+      providers: {
+        "custom-acp": {
+          extends: "acp",
+          label: "Custom ACP",
+          command: ["my-agent", "--acp"],
+        },
+      },
+    });
+
+    await expect(
+      store.patch({
+        providers: {
+          "custom-acp": {
+            command: null,
+          },
+        },
+      }),
+    ).rejects.toThrow(/must declare command/);
+
+    expect(store.get().providers["custom-acp"]).toEqual({
+      extends: "acp",
+      label: "Custom ACP",
+      command: ["my-agent", "--acp"],
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["custom-acp"]).toEqual({
+      extends: "acp",
+      label: "Custom ACP",
+      command: ["my-agent", "--acp"],
     });
   });
 });
