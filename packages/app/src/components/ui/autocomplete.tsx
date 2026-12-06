@@ -12,13 +12,16 @@ import { useTranslation } from "react-i18next";
 import {
   Archive,
   CircleAlert,
+  Cpu,
   File,
   Folder,
+  MessageSquare,
   Puzzle,
   RotateCw,
   Sparkles,
   SquarePen,
   SquareSlash,
+  Users,
 } from "lucide-react-native";
 import type { MatchRange } from "@getpaseo/protocol/search/text-match";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -37,7 +40,10 @@ export type AutocompleteOptionIcon =
   | "archive"
   | "new-draft"
   | "file"
-  | "directory";
+  | "directory"
+  | "member"
+  | "session"
+  | "model";
 
 export interface AutocompleteOption {
   id: string;
@@ -73,6 +79,9 @@ const ROW_ICONS = {
   "new-draft": withUnistyles(SquarePen, mutedIconColorMapping),
   file: withUnistyles(File, mutedIconColorMapping),
   directory: withUnistyles(Folder, mutedIconColorMapping),
+  member: withUnistyles(Users, mutedIconColorMapping),
+  session: withUnistyles(MessageSquare, mutedIconColorMapping),
+  model: withUnistyles(Cpu, mutedIconColorMapping),
 } satisfies Record<AutocompleteOptionIcon, unknown>;
 const ErrorIcon = withUnistyles(CircleAlert, mutedIconColorMapping);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, mutedIconColorMapping);
@@ -119,6 +128,8 @@ const AutocompleteRow = memo(function AutocompleteRow({
     [isSelected],
   );
 
+  const hasSecondaryText = Boolean(argumentHint || description);
+
   return (
     <Pressable
       onPress={handlePress}
@@ -132,7 +143,7 @@ const AutocompleteRow = memo(function AutocompleteRow({
       <HighlightedText
         text={label}
         ranges={labelMatches}
-        style={styles.itemLabel}
+        style={hasSecondaryText ? styles.itemLabel : styles.itemLabelExpanded}
         numberOfLines={1}
       />
       {argumentHint ? (
@@ -140,10 +151,16 @@ const AutocompleteRow = memo(function AutocompleteRow({
           {argumentHint}
         </Text>
       ) : null}
-      <Text style={styles.itemDescription} numberOfLines={1}>
-        {description ?? ""}
-      </Text>
-      {option.tag ? <StatusBadge label={option.tag} size="xs" /> : null}
+      {hasSecondaryText ? (
+        <Text style={styles.itemDescription} numberOfLines={1}>
+          {description ?? ""}
+        </Text>
+      ) : null}
+      {option.tag ? (
+        <View style={styles.itemTag}>
+          <StatusBadge label={option.tag} size="xs" />
+        </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -373,12 +390,16 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     // Keep a complete selectable row (36), list padding (8), and borders (2).
     minHeight: 46,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.popover,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
-    borderRadius: theme.borderRadius.lg,
+    borderColor:
+      theme.chrome.controlBorderWidth > 0
+        ? theme.chrome.controlBorderColor
+        : theme.colors.borderAccent,
+    borderRadius: theme.borderRadius.xl,
     overflow: "hidden",
     ...theme.shadow.md,
+    ...theme.chrome.controlShadow,
   },
   scrollView: {
     flexGrow: 0,
@@ -392,20 +413,30 @@ const styles = StyleSheet.create((theme: Theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
     minHeight: ROW_MIN_HEIGHT,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+    marginHorizontal: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.lg,
   },
   itemActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.interactionHighlight,
   },
   itemIcon: {
     width: 16,
     alignItems: "center",
     justifyContent: "center",
+    flexShrink: 0,
   },
   itemLabel: {
-    flexShrink: 0,
+    flexShrink: 1,
     maxWidth: "60%",
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+  },
+  itemLabelExpanded: {
+    flex: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
@@ -422,6 +453,9 @@ const styles = StyleSheet.create((theme: Theme) => ({
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  itemTag: {
+    flexShrink: 0,
   },
   statusRow: {
     flexDirection: "row",

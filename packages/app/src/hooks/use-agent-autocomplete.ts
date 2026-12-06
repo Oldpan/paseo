@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AutocompleteOption, AutocompleteStatus } from "@/components/ui/autocomplete";
 import { findHighlightRanges } from "@/components/ui/highlighted-text-segments";
 import {
@@ -12,7 +13,7 @@ import {
 } from "@/agent-commands";
 import { orderAutocompleteOptions } from "@/components/ui/autocomplete-utils";
 import { useAutocomplete } from "./use-autocomplete";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
@@ -20,6 +21,8 @@ import { resolveProviderLabel } from "@/utils/provider-definitions";
 import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
+import { IS_PAVRA } from "@/pavra/build";
+import { usePavraStudioMentionSource } from "@/pavra/studio-mention-source";
 import {
   applySlashCommandReplacement,
   filterAndRankCommandAutocompleteEntries,
@@ -27,11 +30,24 @@ import {
   findActiveSlashCommand,
   type SlashCommandRange,
 } from "@/utils/agent-command-autocomplete";
+import { findActiveFileMention, type FileMentionRange } from "@/utils/file-mention-autocomplete";
 import {
-  applyFileMentionReplacement,
-  findActiveFileMention,
-  type FileMentionRange,
-} from "@/utils/file-mention-autocomplete";
+  applyStudioMentionReplacement,
+  buildModelMentionCandidates,
+  parseStudioMentionQuery,
+  rankStudioMentionCandidates,
+  type ModelRefMentionCandidate,
+  type RankedStudioMention,
+  type SessionRefMentionCandidate,
+  type StudioMemberMentionCandidate,
+  type StudioMentionCategory,
+  type WorkspaceEntryMentionCandidate,
+} from "@/utils/studio-mention-options";
+import {
+  normalizeWorkspaceOpaqueId,
+  normalizeWorkspacePath,
+  resolveWorkspaceMapKeyByIdentity,
+} from "@/utils/workspace-identity";
 
 interface UseAgentAutocompleteInput {
   userInput: string;
@@ -67,6 +83,22 @@ type AgentAutocompleteOption =
   | (AutocompleteOption & {
       type: "workspace_entry";
       entryPath: string;
+      candidate: WorkspaceEntryMentionCandidate;
+      mention: FileMentionRange;
+    })
+  | (AutocompleteOption & {
+      type: "studio_member";
+      candidate: StudioMemberMentionCandidate;
+      mention: FileMentionRange;
+    })
+  | (AutocompleteOption & {
+      type: "session_ref";
+      candidate: SessionRefMentionCandidate;
+      mention: FileMentionRange;
+    })
+  | (AutocompleteOption & {
+      type: "model_ref";
+      candidate: ModelRefMentionCandidate;
       mention: FileMentionRange;
     });
 
@@ -224,6 +256,218 @@ function mapCommandToOption(
   };
 }
 
+function basenameOfPath(value: string): string {
+  const normalized = normalizeWorkspacePath(value);
+  if (!normalized || normalized === "/") return normalized ?? "";
+  const slashIndex = normalized.lastIndexOf("/");
+  return slashIndex >= 0 ? normalized.slice(slashIndex + 1) : normalized;
+}
+
+function resolveAgentWorkspaceLabel(
+  agent: Agent,
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined,
+): string {
+  if (workspaces && agent.workspaceId) {
+    const resolvedKey =
+      resolveWorkspaceMapKeyByIdentity({
+        workspaces: workspaces as Map<string, WorkspaceDescriptor>,
+        workspaceId: agent.workspaceId,
+      }) ?? agent.workspaceId;
+    const workspace = workspaces.get(resolvedKey);
+    const named = workspace?.title?.trim() || workspace?.name?.trim();
+    if (named) return named;
+  }
+  return basenameOfPath(agent.cwd);
+}
+
+function resolveCurrentWorkspaceId(input: {
+  agentWorkspaceId: string | undefined;
+  autocompleteCwd: string;
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
+}): string | null {
+  const normalizedAgentWs = normalizeWorkspaceOpaqueId(input.agentWorkspaceId);
+  if (normalizedAgentWs) {
+    if (!input.workspaces) return normalizedAgentWs;
+    return (
+      resolveWorkspaceMapKeyByIdentity({
+        workspaces: input.workspaces as Map<string, WorkspaceDescriptor>,
+        workspaceId: normalizedAgentWs,
+      }) ?? normalizedAgentWs
+    );
+  }
+  const normalizedCwd = normalizeWorkspacePath(input.autocompleteCwd);
+  if (!normalizedCwd || !input.workspaces) return null;
+  for (const [key, workspace] of input.workspaces) {
+    if (normalizeWorkspacePath(workspace.workspaceDirectory) === normalizedCwd) {
+      return workspace.id || key;
+    }
+  }
+  return null;
+}
+
+function isAgentInWorkspace(
+  agent: Agent,
+  normalizedCurrentWs: string | null,
+  normalizedCurrentCwd: string | null,
+): boolean {
+  const normalizedAgentWs = normalizeWorkspaceOpaqueId(agent.workspaceId);
+  if (normalizedCurrentWs !== null && normalizedAgentWs === normalizedCurrentWs) {
+    return true;
+  }
+  return (
+    normalizedCurrentCwd !== null && normalizeWorkspacePath(agent.cwd) === normalizedCurrentCwd
+  );
+}
+
+function resolveAgentUpdatedAtMs(agent: Agent): number {
+  return (
+    agent.lastActivityAt?.getTime?.() ??
+    agent.updatedAt?.getTime?.() ??
+    agent.createdAt?.getTime?.() ??
+    0
+  );
+}
+
+export function buildHostAgentMentionCandidates(input: {
+  serverId: string;
+  currentAgentId: string;
+  currentWorkspaceId: string | null;
+  currentCwd: string;
+  agents: ReadonlyMap<string, Agent> | undefined;
+  workspaces: ReadonlyMap<string, WorkspaceDescriptor> | undefined;
+  hasPavraStudioMembers: boolean;
+  providerEntries?: ProviderSnapshotEntry[];
+}): {
+  fallbackMembers: StudioMemberMentionCandidate[];
+  agentSessions: SessionRefMentionCandidate[];
+} {
+  if (!input.agents || input.agents.size === 0) {
+    return { fallbackMembers: [], agentSessions: [] };
+  }
+
+  const normalizedCurrentWs = normalizeWorkspaceOpaqueId(input.currentWorkspaceId);
+  const normalizedCurrentCwd = normalizeWorkspacePath(input.currentCwd);
+  const sameWorkspaceMembers: StudioMemberMentionCandidate[] = [];
+  const otherHostMembers: StudioMemberMentionCandidate[] = [];
+  const agentSessions: SessionRefMentionCandidate[] = [];
+
+  for (const agent of input.agents.values()) {
+    if (agent.id === input.currentAgentId || agent.archivedAt != null || agent.background) {
+      continue;
+    }
+
+    const isSameWorkspace = isAgentInWorkspace(agent, normalizedCurrentWs, normalizedCurrentCwd);
+    const title = agent.title?.trim() || agent.id.slice(0, 8);
+    const workspaceLabel = resolveAgentWorkspaceLabel(agent, input.workspaces);
+    const providerLabel = resolveProviderLabel(agent.provider, input.providerEntries);
+    const subtitle = [workspaceLabel, providerLabel].filter(Boolean).join(" · ") || undefined;
+    const isActive = agent.status !== "closed";
+
+    agentSessions.push({
+      type: "session_ref",
+      id: agent.id,
+      title,
+      kind: "agent",
+      subtitle,
+      statusLabel: agent.status,
+      priority: isSameWorkspace && isActive ? 0 : 1,
+      updatedAtMs: resolveAgentUpdatedAtMs(agent),
+      serverId: input.serverId,
+      agentId: agent.id,
+    });
+
+    if (!input.hasPavraStudioMembers && isActive) {
+      const target = isSameWorkspace ? sameWorkspaceMembers : otherHostMembers;
+      target.push({
+        type: "studio_member",
+        id: `${input.serverId}:${agent.id}`,
+        label: title,
+        kind: "workspace_agent",
+        workspaceName: workspaceLabel || undefined,
+        subtitle,
+        serverId: input.serverId,
+        agentId: agent.id,
+      });
+    }
+  }
+
+  let fallbackMembers: StudioMemberMentionCandidate[] = [];
+  if (!input.hasPavraStudioMembers) {
+    fallbackMembers = sameWorkspaceMembers.length > 0 ? sameWorkspaceMembers : otherHostMembers;
+  }
+
+  return { fallbackMembers, agentSessions };
+}
+
+function mapRankedMentionToOption(
+  ranked: RankedStudioMention,
+  mention: FileMentionRange,
+  t: TFunction,
+): AgentAutocompleteOption {
+  const { candidate, labelMatches } = ranked;
+  const highlights = labelMatches.length > 0 ? labelMatches : undefined;
+  switch (candidate.type) {
+    case "workspace_entry":
+      return {
+        type: "workspace_entry",
+        id: `file:${candidate.kind}:${candidate.path}`,
+        label: candidate.path,
+        labelMatches: highlights,
+        icon: candidate.kind,
+        tag:
+          candidate.kind === "directory"
+            ? t("agentAutocomplete.folderTag")
+            : t("agentAutocomplete.fileTag"),
+        entryPath: candidate.path,
+        candidate,
+        mention,
+      };
+    case "studio_member":
+      return {
+        type: "studio_member",
+        id: `member:${candidate.id}`,
+        label: candidate.label,
+        labelMatches: highlights,
+        icon: "member",
+        description: candidate.subtitle ?? candidate.address,
+        tag:
+          candidate.kind === "assistant"
+            ? t("agentAutocomplete.assistantTag")
+            : t("agentAutocomplete.memberTag"),
+        candidate,
+        mention,
+      };
+    case "session_ref":
+      return {
+        type: "session_ref",
+        id: `session:${candidate.kind}:${candidate.id}`,
+        label: candidate.title,
+        labelMatches: highlights,
+        icon: "session",
+        description: candidate.subtitle,
+        tag:
+          candidate.kind === "task"
+            ? t("agentAutocomplete.taskTag")
+            : t("agentAutocomplete.sessionTag"),
+        candidate,
+        mention,
+      };
+    case "model_ref":
+      return {
+        type: "model_ref",
+        id: `model:${candidate.provider}/${candidate.modelId}`,
+        label: candidate.modelLabel,
+        labelMatches: highlights,
+        icon: "model",
+        description:
+          candidate.modelId !== candidate.modelLabel ? candidate.modelId : candidate.description,
+        tag: candidate.providerLabel,
+        candidate,
+        mention,
+      };
+  }
+}
+
 type AutocompleteMode = "command" | "file" | null;
 
 interface BuildAutocompleteOptionsInput {
@@ -236,6 +480,9 @@ interface BuildAutocompleteOptionsInput {
   activeSlashCommand: SlashCommandRange | null;
   activeFileMention: FileMentionRange | null;
   fileSuggestions: DirectorySuggestionEntry[];
+  mentionMembers: readonly StudioMemberMentionCandidate[];
+  mentionSessions: readonly SessionRefMentionCandidate[];
+  mentionModels: readonly ModelRefMentionCandidate[];
   t: TFunction;
 }
 
@@ -278,15 +525,21 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
 
   const activeFileMention = input.activeFileMention;
   if (input.mode === "file" && activeFileMention) {
-    const orderedEntries = orderAutocompleteOptions(input.fileSuggestions);
-    return orderedEntries.map((entry) => ({
-      type: "workspace_entry" as const,
-      id: `${entry.kind}:${entry.path}`,
-      label: entry.path,
-      icon: entry.kind,
-      entryPath: entry.path,
-      mention: activeFileMention,
+    const fileCandidates: WorkspaceEntryMentionCandidate[] = input.fileSuggestions.map((entry) => ({
+      type: "workspace_entry",
+      path: entry.path,
+      kind: entry.kind,
     }));
+    const rankedMentions = rankStudioMentionCandidates({
+      query: activeFileMention.query,
+      members: input.mentionMembers,
+      files: fileCandidates,
+      sessions: input.mentionSessions,
+      models: input.mentionModels,
+    });
+    return orderAutocompleteOptions(rankedMentions).map((ranked) =>
+      mapRankedMentionToOption(ranked, activeFileMention, input.t),
+    );
   }
 
   return [];
@@ -310,12 +563,16 @@ function resolveAutocompleteIsVisible(args: {
   canLoadCommands: boolean;
   serverId: string;
   autocompleteCwd: string;
+  hasNonFileMentionCandidates: boolean;
 }): boolean {
   if (args.mode === "command") {
     return args.canLoadCommands;
   }
   if (args.mode === "file") {
-    return Boolean(args.serverId) && args.autocompleteCwd.length > 0;
+    return (
+      Boolean(args.serverId) &&
+      (args.autocompleteCwd.length > 0 || args.hasNonFileMentionCandidates)
+    );
   }
   return false;
 }
@@ -381,21 +638,41 @@ function resolveCommandMenu(input: {
   return withEmptyStatus(input.options(), input.emptyText);
 }
 
-function resolveFileMenu(input: {
+function resolveMentionEmptyText(category: StudioMentionCategory | null, t: TFunction): string {
+  switch (category) {
+    case "file":
+      return t("agentAutocomplete.noFiles");
+    case "member":
+      return t("agentAutocomplete.noMembers");
+    case "session":
+      return t("agentAutocomplete.noSessions");
+    case "model":
+      return t("agentAutocomplete.noModels");
+    default:
+      return t("agentAutocomplete.noMentions");
+  }
+}
+
+function resolveMentionMenu(input: {
   options: () => AgentAutocompleteOption[];
+  category: StudioMentionCategory | null;
+  fileSearchEnabled: boolean;
   isPending: boolean;
   isLoading: boolean;
   error: unknown;
   t: TFunction;
 }): AutocompleteMenu {
   const options = input.options();
-  if (input.isPending || (input.isLoading && options.length === 0)) {
+  if (options.length > 0) {
+    return { options, status: null };
+  }
+  if (input.fileSearchEnabled && (input.isPending || input.isLoading)) {
     return {
       options: [],
       status: { kind: "loading", message: input.t("agentAutocomplete.searchingWorkspace") },
     };
   }
-  if (input.error instanceof Error) {
+  if (input.fileSearchEnabled && input.error instanceof Error) {
     return {
       options: [],
       status: {
@@ -405,7 +682,7 @@ function resolveFileMenu(input: {
       },
     };
   }
-  return withEmptyStatus(options, input.t("agentAutocomplete.noFiles"));
+  return withEmptyStatus(options, resolveMentionEmptyText(input.category, input.t));
 }
 
 function withEmptyStatus(options: AgentAutocompleteOption[], emptyText: string): AutocompleteMenu {
@@ -440,20 +717,14 @@ function useCommandSourceNames(input: {
   serverId: string;
   agentId: string;
   draftConfig: DraftCommandConfig | undefined;
-  cwd: string;
+  providerEntries: ProviderSnapshotEntry[] | undefined;
   isCommandMenuOpen: boolean;
-  commandsState: CommandsState;
   pluginCommandCount: number;
 }): { providerLabel: string | null; pluginNames: ReadonlyMap<string, string> } {
   const agentProvider = useSessionStore(
     (state) => state.sessions[input.serverId]?.agents?.get(input.agentId)?.provider,
   );
   const provider = input.draftConfig?.provider ?? agentProvider;
-  // Only a loading or error row names the provider; only plugin rows need plugin names.
-  const { entries: providerEntries } = useProvidersSnapshot(input.serverId, {
-    cwd: input.cwd,
-    enabled: input.isCommandMenuOpen && input.commandsState !== "ready",
-  });
   const pluginList = usePluginList(input.serverId, {
     enabled: input.isCommandMenuOpen && input.pluginCommandCount > 0,
   });
@@ -462,7 +733,7 @@ function useCommandSourceNames(input: {
     [pluginList.data],
   );
   return {
-    providerLabel: provider ? resolveProviderLabel(provider, providerEntries) : null,
+    providerLabel: provider ? resolveProviderLabel(provider, input.providerEntries) : null,
     pluginNames,
   };
 }
@@ -490,6 +761,250 @@ function resolveCommandsEmptyText(args: {
     return args.t("agentAutocomplete.chooseModelForCommands");
   }
   return args.t("agentAutocomplete.noCommands");
+}
+
+function useMentionCandidates(input: {
+  serverId: string;
+  agentId: string;
+  agentWorkspaceId: string | undefined;
+  autocompleteCwd: string;
+  isMentionActive: boolean;
+  providerEntries: ProviderSnapshotEntry[] | undefined;
+}): {
+  mentionMembers: readonly StudioMemberMentionCandidate[];
+  mentionSessions: readonly SessionRefMentionCandidate[];
+  mentionModels: readonly ModelRefMentionCandidate[];
+  hasNonFileMentionCandidates: boolean;
+} {
+  const { serverId, agentId, agentWorkspaceId, autocompleteCwd, isMentionActive, providerEntries } =
+    input;
+
+  const sessionAgents = useSessionStore((state) =>
+    isMentionActive ? state.sessions[serverId]?.agents : undefined,
+  );
+  const sessionWorkspaces = useSessionStore((state) =>
+    isMentionActive ? state.sessions[serverId]?.workspaces : undefined,
+  );
+  const currentWorkspaceId = useMemo(
+    () =>
+      resolveCurrentWorkspaceId({
+        agentWorkspaceId,
+        autocompleteCwd,
+        workspaces: sessionWorkspaces,
+      }),
+    [agentWorkspaceId, autocompleteCwd, sessionWorkspaces],
+  );
+
+  const pavraMentionSource = usePavraStudioMentionSource({
+    serverId,
+    workspaceId: currentWorkspaceId,
+    cwd: autocompleteCwd,
+    agentId,
+    enabled: IS_PAVRA && isMentionActive,
+  });
+
+  const mentionModels = useMemo(
+    () => (isMentionActive ? buildModelMentionCandidates(providerEntries) : []),
+    [isMentionActive, providerEntries],
+  );
+
+  const { fallbackMembers, agentSessions } = useMemo(
+    () =>
+      isMentionActive
+        ? buildHostAgentMentionCandidates({
+            serverId,
+            currentAgentId: agentId,
+            currentWorkspaceId,
+            currentCwd: autocompleteCwd,
+            agents: sessionAgents,
+            workspaces: sessionWorkspaces,
+            hasPavraStudioMembers: pavraMentionSource.members.length > 0,
+            providerEntries,
+          })
+        : { fallbackMembers: [], agentSessions: [] },
+    [
+      agentId,
+      autocompleteCwd,
+      currentWorkspaceId,
+      isMentionActive,
+      pavraMentionSource.members.length,
+      providerEntries,
+      serverId,
+      sessionAgents,
+      sessionWorkspaces,
+    ],
+  );
+
+  const mentionMembers = useMemo(
+    () => (pavraMentionSource.members.length > 0 ? pavraMentionSource.members : fallbackMembers),
+    [fallbackMembers, pavraMentionSource.members],
+  );
+
+  const mentionSessions = useMemo(
+    () =>
+      pavraMentionSource.tasks.length > 0
+        ? [...pavraMentionSource.tasks, ...agentSessions]
+        : agentSessions,
+    [agentSessions, pavraMentionSource.tasks],
+  );
+
+  return {
+    mentionMembers,
+    mentionSessions,
+    mentionModels,
+    hasNonFileMentionCandidates:
+      mentionMembers.length > 0 || mentionSessions.length > 0 || mentionModels.length > 0,
+  };
+}
+
+function useFileSuggestionsQuery(input: {
+  serverId: string;
+  autocompleteCwd: string;
+  fileQuery: string;
+  needed: boolean;
+  t: TFunction;
+}) {
+  const { serverId, autocompleteCwd, fileQuery, needed, t } = input;
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const [debouncedQuery, setDebouncedQuery] = useState(fileQuery);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(fileQuery), 180);
+    return () => clearTimeout(timer);
+  }, [fileQuery]);
+
+  const enabled =
+    needed && Boolean(serverId) && autocompleteCwd.length > 0 && Boolean(client) && isConnected;
+
+  const query = useQuery({
+    queryKey: ["directorySuggestions", serverId, autocompleteCwd, debouncedQuery, true, true],
+    queryFn: async (): Promise<DirectorySuggestionEntry[]> => {
+      if (!client) {
+        throw new Error(t("common.errors.daemonClientUnavailable"));
+      }
+      const response = await client.getDirectorySuggestions({
+        cwd: autocompleteCwd,
+        query: debouncedQuery,
+        limit: 50,
+        includeFiles: true,
+        includeDirectories: true,
+      });
+      if (response.error) {
+        throw new Error(response.error);
+      }
+      return mapDirectorySuggestionsToEntries(response);
+    },
+    enabled,
+    retry: false,
+    staleTime: 15_000,
+    placeholderData: keepPreviousData,
+  });
+
+  return { query, enabled };
+}
+
+type CommandAutocompleteOption = Extract<
+  AgentAutocompleteOption,
+  { type: "client_command" | "plugin_command" | "provider_command" }
+>;
+
+function isCommandOption(option: AgentAutocompleteOption): option is CommandAutocompleteOption {
+  return (
+    option.type === "client_command" ||
+    option.type === "plugin_command" ||
+    option.type === "provider_command"
+  );
+}
+
+function applySelectedAutocompleteOption(input: {
+  selected: AgentAutocompleteOption;
+  current: AgentAutocompleteSnapshot;
+  hasSnapshot: boolean;
+  canExecuteClientSlashCommand?: boolean;
+  onClientSlashCommand?: (command: ClientSlashCommand) => void;
+  setUserInput: (nextValue: string) => void;
+  onAutocompleteApplied?: () => void;
+}): void {
+  const { selected, current } = input;
+  const selectedIsCommand = isCommandOption(selected);
+  if (input.hasSnapshot && selectedIsCommand && !current.slashCommand) return;
+  if (
+    selected.type === "client_command" &&
+    selected.command.execution === "immediate" &&
+    input.canExecuteClientSlashCommand &&
+    input.onClientSlashCommand
+  ) {
+    input.onClientSlashCommand(selected.command);
+    return;
+  }
+
+  if (selectedIsCommand) {
+    if (!current.slashCommand) {
+      input.setUserInput(`/${selected.id} `);
+      input.onAutocompleteApplied?.();
+      return;
+    }
+
+    const nextInput = applySlashCommandReplacement({
+      text: current.text,
+      command: current.slashCommand,
+      commandName: selected.id,
+    });
+    input.setUserInput(nextInput);
+    input.onAutocompleteApplied?.();
+    return;
+  }
+
+  if (!current.fileMention) return;
+  const nextInput = applyStudioMentionReplacement({
+    text: current.text,
+    mention: current.fileMention,
+    candidate: selected.candidate,
+  });
+  input.setUserInput(nextInput);
+  input.onAutocompleteApplied?.();
+}
+
+function isFileSearchNeeded(
+  mode: AutocompleteMode,
+  category: StudioMentionCategory | null,
+): boolean {
+  return mode === "file" && (category === null || category === "file");
+}
+
+function useAutocompleteTargetContext(input: {
+  serverId: string;
+  agentId: string;
+  draft: DraftCommandTarget | undefined;
+}) {
+  const { serverId, agentId, draft } = input;
+  const draftContext = useMemo(() => resolveDraftCommandContext(draft), [draft]);
+  const canLoadCommands = resolveCanLoadCommands({
+    serverId,
+    agentId,
+    isDraftContext: draftContext.isDraftContext,
+  });
+  const agentCwd = useSessionStore(
+    (state) => state.sessions[serverId]?.agents?.get(agentId)?.cwd ?? "",
+  );
+  const agentWorkspaceId = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    return (
+      session?.agents?.get(agentId)?.workspaceId ?? session?.agentDetails?.get(agentId)?.workspaceId
+    );
+  });
+  const autocompleteCwd = useMemo(
+    () =>
+      draftContext.isDraftContext ? (draftContext.queryDraftConfig?.cwd ?? "") : agentCwd.trim(),
+    [agentCwd, draftContext.isDraftContext, draftContext.queryDraftConfig],
+  );
+  return {
+    ...draftContext,
+    canLoadCommands,
+    agentWorkspaceId,
+    autocompleteCwd,
+  };
 }
 
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
@@ -528,39 +1043,22 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   );
   const showFileAutocomplete = activeFileMention !== null;
   const fileFilterQuery = activeFileMention?.query ?? "";
-  const [debouncedFileFilterQuery, setDebouncedFileFilterQuery] = useState(fileFilterQuery);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedFileFilterQuery(fileFilterQuery), 180);
-    return () => clearTimeout(timer);
-  }, [fileFilterQuery]);
-
-  const { isDraftContext, queryDraftConfig, canListCommands } = useMemo(
-    () => resolveDraftCommandContext(draft),
-    [draft],
+  const parsedMentionQuery = useMemo(
+    () => parseStudioMentionQuery(fileFilterQuery),
+    [fileFilterQuery],
   );
-  const canLoadCommands = resolveCanLoadCommands({ serverId, agentId, isDraftContext });
 
-  const agentCwd = useSessionStore(
-    (state) => state.sessions[serverId]?.agents?.get(agentId)?.cwd ?? "",
-  );
-  const autocompleteCwd = useMemo(() => {
-    if (isDraftContext) {
-      return queryDraftConfig?.cwd ?? "";
-    }
-    return agentCwd.trim();
-  }, [agentCwd, isDraftContext, queryDraftConfig]);
-
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
+  const {
+    isDraftContext,
+    queryDraftConfig,
+    canListCommands,
+    canLoadCommands,
+    agentWorkspaceId,
+    autocompleteCwd,
+  } = useAutocompleteTargetContext({ serverId, agentId, draft });
 
   const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
-  const canShowAutocomplete = resolveAutocompleteIsVisible({
-    mode,
-    canLoadCommands,
-    serverId,
-    autocompleteCwd,
-  });
+  const isMentionActive = mode === "file" && Boolean(serverId);
 
   const commandsQuery = useAutocompleteCommands({
     serverId,
@@ -573,7 +1071,31 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     isLoading: commandsQuery.isLoading,
     isError: commandsQuery.isError,
   });
-  const isCommandMenuOpen = mode === "command" && canShowAutocomplete;
+  const isCommandMenuOpen = mode === "command" && canLoadCommands;
+
+  const { entries: providerEntries } = useProvidersSnapshot(serverId, {
+    cwd: autocompleteCwd,
+    enabled: (isCommandMenuOpen && commandsState !== "ready") || isMentionActive,
+  });
+
+  const { mentionMembers, mentionSessions, mentionModels, hasNonFileMentionCandidates } =
+    useMentionCandidates({
+      serverId,
+      agentId,
+      agentWorkspaceId,
+      autocompleteCwd,
+      isMentionActive,
+      providerEntries,
+    });
+
+  const canShowAutocomplete = resolveAutocompleteIsVisible({
+    mode,
+    canLoadCommands,
+    serverId,
+    autocompleteCwd,
+    hasNonFileMentionCandidates,
+  });
+
   const isLoadingRevealed = useLoadingRevealed(isCommandMenuOpen);
   const isVisible =
     canShowAutocomplete &&
@@ -582,46 +1104,18 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     serverId,
     agentId,
     draftConfig: queryDraftConfig,
-    cwd: autocompleteCwd,
+    providerEntries,
     isCommandMenuOpen,
-    commandsState,
     pluginCommandCount: pluginClientSlashCommands.length,
   });
 
-  const fileSuggestionsQuery = useQuery({
-    queryKey: [
-      "directorySuggestions",
-      serverId,
-      autocompleteCwd,
-      debouncedFileFilterQuery,
-      true,
-      true,
-    ],
-    queryFn: async (): Promise<DirectorySuggestionEntry[]> => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      const response = await client.getDirectorySuggestions({
-        cwd: autocompleteCwd,
-        query: debouncedFileFilterQuery,
-        limit: 50,
-        includeFiles: true,
-        includeDirectories: true,
-      });
-      if (response.error) {
-        throw new Error(response.error);
-      }
-      return mapDirectorySuggestionsToEntries(response);
-    },
-    enabled:
-      mode === "file" &&
-      Boolean(serverId) &&
-      autocompleteCwd.length > 0 &&
-      Boolean(client) &&
-      isConnected,
-    retry: false,
-    staleTime: 15_000,
-    placeholderData: keepPreviousData,
+  const fileSearchNeeded = isFileSearchNeeded(mode, parsedMentionQuery.category);
+  const { query: fileSuggestionsQuery, enabled: fileSearchEnabled } = useFileSuggestionsQuery({
+    serverId,
+    autocompleteCwd,
+    fileQuery: parsedMentionQuery.fileQuery,
+    needed: fileSearchNeeded,
+    t,
   });
 
   const commandsEmptyText = resolveCommandsEmptyText({ draft, t });
@@ -641,14 +1135,19 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         pluginCommands: pluginClientSlashCommands,
         pluginNames,
         activeSlashCommand,
-        fileSuggestions: fileSuggestionsQuery.data ?? [],
+        fileSuggestions: fileSearchNeeded ? (fileSuggestionsQuery.data ?? []) : [],
+        mentionMembers,
+        mentionSessions,
+        mentionModels,
         isDraftContext,
         mode,
         t,
       });
     if (mode === "file") {
-      return resolveFileMenu({
+      return resolveMentionMenu({
         options: buildOptions,
+        category: parsedMentionQuery.category,
+        fileSearchEnabled,
         isPending: fileSuggestionsQuery.isPending,
         isLoading: fileSuggestionsQuery.isLoading,
         error: fileSuggestionsQuery.error,
@@ -672,13 +1171,19 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     commandsQuery.commands,
     commandsQuery.error,
     commandsState,
+    fileSearchEnabled,
+    fileSearchNeeded,
     fileSuggestionsQuery.data,
     fileSuggestionsQuery.error,
     fileSuggestionsQuery.isLoading,
     fileSuggestionsQuery.isPending,
     isDraftContext,
     isVisible,
+    mentionMembers,
+    mentionSessions,
+    mentionModels,
     mode,
+    parsedMentionQuery.category,
     pluginClientSlashCommands,
     pluginNames,
     providerLabel,
@@ -688,7 +1193,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
 
   const onSelectOption = useCallback(
     (option: AutocompleteOption, snapshot?: AgentAutocompleteInputSnapshot) => {
-      const selected = option as AgentAutocompleteOption;
       const current = resolveAgentAutocompleteSnapshot({
         input: snapshot,
         userInput,
@@ -696,46 +1200,15 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         activeSlashCommand,
         activeFileMention,
       });
-      const selectedIsCommand =
-        selected.type === "client_command" ||
-        selected.type === "plugin_command" ||
-        selected.type === "provider_command";
-      if (snapshot && selectedIsCommand && !current.slashCommand) return;
-      if (
-        selected.type === "client_command" &&
-        selected.command.execution === "immediate" &&
-        canExecuteClientSlashCommand &&
-        onClientSlashCommand
-      ) {
-        onClientSlashCommand(selected.command);
-        return;
-      }
-
-      if (selectedIsCommand) {
-        if (!current.slashCommand) {
-          setUserInput(`/${selected.id} `);
-          onAutocompleteApplied?.();
-          return;
-        }
-
-        const nextInput = applySlashCommandReplacement({
-          text: current.text,
-          command: current.slashCommand,
-          commandName: selected.id,
-        });
-        setUserInput(nextInput);
-        onAutocompleteApplied?.();
-        return;
-      }
-
-      if (!current.fileMention) return;
-      const nextInput = applyFileMentionReplacement({
-        text: current.text,
-        mention: current.fileMention,
-        relativePath: selected.entryPath,
+      applySelectedAutocompleteOption({
+        selected: option as AgentAutocompleteOption,
+        current,
+        hasSnapshot: Boolean(snapshot),
+        canExecuteClientSlashCommand,
+        onClientSlashCommand,
+        setUserInput,
+        onAutocompleteApplied,
       });
-      setUserInput(nextInput);
-      onAutocompleteApplied?.();
     },
     [
       canExecuteClientSlashCommand,
