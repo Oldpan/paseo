@@ -226,7 +226,7 @@ const MutableDaemonProviderConfigPatchSchema = z
   .object({
     extends: z.string().optional(),
     label: z.string().optional(),
-    // COMPAT(customProviderNullClear): added in v0.19.3, null clears optional fields or env/options keys on patch.
+    // Null values in a provider patch clear optional fields or delete env/options keys.
     description: z.string().nullable().optional(),
     command: z.array(z.string().min(1)).min(1).nullable().optional(),
     env: z.record(z.string(), z.string().nullable()).nullable().optional(),

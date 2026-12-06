@@ -309,7 +309,12 @@ function CustomProviderConfigurationSection({
   const commandHint = useMemo(
     () =>
       commandDisplay.length > 0 ? (
-        <Text style={styles.monoHint} numberOfLines={2} selectable dataSet={CODE_SURFACE_DATASET}>
+        <Text
+          style={[settingsStyles.rowHint, styles.monoHint]}
+          numberOfLines={2}
+          selectable
+          dataSet={CODE_SURFACE_DATASET}
+        >
           {commandDisplay}
         </Text>
       ) : null,
@@ -319,11 +324,7 @@ function CustomProviderConfigurationSection({
   return (
     <SettingsSection title={t("settings.providers.custom.configurationTitle")}>
       <SettingsCard testID="provider-custom-configuration">
-        <SettingsRow label={t("settings.providers.custom.extendsLabel")} hint={baseLabel}>
-          <Button variant="outline" onPress={openEdit} testID="provider-edit-config">
-            {t("settings.providers.custom.editAction")}
-          </Button>
-        </SettingsRow>
+        <SettingsRow label={t("settings.providers.custom.extendsLabel")} hint={baseLabel} />
         {description.length > 0 ? (
           <SettingsRow label={t("settings.providers.custom.descriptionLabel")} hint={description} />
         ) : null}
@@ -331,6 +332,11 @@ function CustomProviderConfigurationSection({
         {commandHint ? (
           <SettingsRow label={t("settings.providers.custom.commandLabel")} hint={commandHint} />
         ) : null}
+        <SettingsDetailRow
+          label={t("settings.providers.custom.editAction")}
+          onPress={openEdit}
+          testID="provider-edit-config"
+        />
       </SettingsCard>
       <CustomProviderFormSheet
         serverId={serverId}
@@ -370,7 +376,5 @@ const styles = StyleSheet.create((theme) => ({
   monoHint: {
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.code,
-    color: theme.colors.foregroundMuted,
-    marginTop: theme.spacing[1],
   },
 }));

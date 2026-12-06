@@ -53,6 +53,7 @@ export function AddProviderSheet({
   const [session, setSession] = useState(0);
   // Read when an add finishes, to tell whether the sheet it started in is still open.
   const sessionRef = useRef(0);
+  const customFormSessionRef = useRef(0);
   const endSession = useCallback(() => {
     setSearch("");
     setCustomFormOpen(false);
@@ -71,10 +72,14 @@ export function AddProviderSheet({
     return Array.from(ids);
   }, [config?.providers, providers]);
 
-  const openCustomForm = useCallback(() => setCustomFormOpen(true), []);
+  const openCustomForm = useCallback(() => {
+    customFormSessionRef.current = sessionRef.current;
+    setCustomFormOpen(true);
+  }, []);
   const closeCustomForm = useCallback(() => setCustomFormOpen(false), []);
   const handleCustomSaved = useCallback(
     (providerId: string) => {
+      if (sessionRef.current !== customFormSessionRef.current) return;
       endSession();
       onAdded(providerId);
     },

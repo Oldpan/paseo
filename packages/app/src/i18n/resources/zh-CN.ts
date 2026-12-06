@@ -3695,9 +3695,9 @@ export const zhCN: TranslationResources = {
         editAction: "编辑配置",
         templateLabel: "快捷模板",
         presets: {
-          claude: "Claude",
-          codex: "Codex",
-          acp: "ACP",
+          claude: "Anthropic API",
+          codex: "OpenAI API",
+          acp: "ACP Agent",
         },
         baseLabels: {
           claude: "Claude",
@@ -3719,7 +3719,7 @@ export const zhCN: TranslationResources = {
         commandLabel: "启动命令",
         acpCommandPlaceholder: "例如 my-agent --acp",
         customCommandLabel: "自定义启动命令",
-        customCommandPlaceholder: "可选，覆盖默认可执行文件，例如 /opt/claude/bin/claude",
+        customCommandPlaceholder: "/opt/claude/bin/claude",
         commandConfigured: "自定义命令",
         environmentLabel: "环境变量",
         envCountNone: "未配置",

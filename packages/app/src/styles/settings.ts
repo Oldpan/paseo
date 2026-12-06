@@ -32,6 +32,11 @@ export const settingsStyles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     ...(IS_PAVRA ? theme.chrome.controlShadow : null),
   },
+  // In Pavra themes, `card` uses `surface2` (the same fill as `FormTextInput`), so inputs embedded
+  // in a card step to `surface0` to keep their bounds crisp without overriding focus/error borders.
+  cardInputFrame: {
+    backgroundColor: IS_PAVRA ? theme.colors.surface0 : theme.colors.surface2,
+  },
   row: {
     flexDirection: "row",
     alignItems: "center",

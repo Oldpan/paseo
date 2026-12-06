@@ -13,12 +13,14 @@ import {
 import { SettingsAddRow, SettingsCard } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { createControlGeometry, mapLayout } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { iconButtonChromeHang } from "@/components/ui/icon-button-chrome";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { IS_PAVRA } from "@/pavra/build";
+import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
@@ -44,6 +46,7 @@ import type { ProviderSheetFrame } from "./sheet-frame";
 const ThemedTrash = withUnistyles(Trash2);
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 const DEFAULT_SNAP_POINTS = ["80%", "95%"];
+const SMALL_TOOLBAR_BUTTON_HANG = iconButtonChromeHang("small");
 
 export function formatCustomProviderExtendsLabel(extendsValue: string, t: TFunction): string {
   switch (extendsValue) {
@@ -243,6 +246,11 @@ function OpenCustomProviderFormSheet({
     [model],
   );
 
+  const handleClose = useCallback(() => {
+    if (state.isSubmitting) return;
+    onClose();
+  }, [onClose, state.isSubmitting]);
+
   const handleSubmit = useCallback(async () => {
     model.markSubmitAttempted();
     const submission = model.buildSubmission();
@@ -289,12 +297,12 @@ function OpenCustomProviderFormSheet({
       subtitle: editSubtitle,
       back: frame?.returns
         ? {
-            onPress: onClose,
+            onPress: handleClose,
             accessibilityLabel: t("common.actions.back"),
           }
         : undefined,
     }),
-    [editSubtitle, frame?.returns, mode, onClose, t],
+    [editSubtitle, frame?.returns, handleClose, mode, t],
   );
 
   const submitLabel = useMemo(() => {
@@ -312,7 +320,7 @@ function OpenCustomProviderFormSheet({
         <Button
           style={styles.footerButton}
           variant="secondary"
-          onPress={onClose}
+          onPress={handleClose}
           disabled={state.isSubmitting}
           testID="custom-provider-cancel"
         >
@@ -330,7 +338,7 @@ function OpenCustomProviderFormSheet({
         </Button>
       </View>
     ),
-    [handleSubmitPress, onClose, state.canSubmit, state.isSubmitting, submitLabel, t],
+    [handleClose, handleSubmitPress, state.canSubmit, state.isSubmitting, submitLabel, t],
   );
 
   const idErrorText = resolveIdError(state.visibleErrors.idError, t);
@@ -341,7 +349,7 @@ function OpenCustomProviderFormSheet({
     <AdaptiveModalSheet
       header={header}
       visible={visible}
-      onClose={onClose}
+      onClose={handleClose}
       showCloseButton={!frame?.returns}
       footer={footer}
       desktopMaxWidth={frame?.desktopMaxWidth ?? 540}
@@ -416,8 +424,10 @@ function OpenCustomProviderFormSheet({
         </Field>
       ) : null}
 
-      <View style={styles.fieldGroup} testID="custom-provider-env-section">
-        <Text style={styles.groupLabel}>{t("settings.providers.custom.environmentLabel")}</Text>
+      <Field
+        label={t("settings.providers.custom.environmentLabel")}
+        testID="custom-provider-env-section"
+      >
         <SettingsCard>
           {state.envRows.map((row, index) => (
             <EnvRowItem
@@ -438,7 +448,7 @@ function OpenCustomProviderFormSheet({
             testID="custom-provider-add-env"
           />
         </SettingsCard>
-      </View>
+      </Field>
 
       {state.showAdvancedSection ? (
         <AdvancedFormSection
@@ -567,7 +577,6 @@ function AdvancedFormSection({
       <View style={styles.advancedHeader}>
         <Button
           variant="ghost"
-          size="sm"
           leftIcon={state.advancedExpanded ? ChevronDown : ChevronRight}
           onPress={model.toggleAdvanced}
           style={styles.advancedToggle}
@@ -607,10 +616,10 @@ function AdvancedFormSection({
           ) : null}
 
           {state.mode === "create" ? (
-            <View style={styles.fieldGroup} testID="custom-provider-models-section">
-              <Text style={styles.groupLabel}>
-                {t("settings.providers.custom.initialModelsLabel")}
-              </Text>
+            <Field
+              label={t("settings.providers.custom.initialModelsLabel")}
+              testID="custom-provider-models-section"
+            >
               {state.showModelTargetToggle ? (
                 <SegmentedControl
                   fill
@@ -640,7 +649,7 @@ function AdvancedFormSection({
                   testID="custom-provider-add-model"
                 />
               </SettingsCard>
-            </View>
+            </Field>
           ) : null}
         </View>
       ) : null}
@@ -678,7 +687,6 @@ function EnvRowItem({
     [onChangeValue, row.rowId],
   );
   const handleRemove = useCallback(() => onRemove(row.rowId), [onRemove, row.rowId]);
-  const cardInputFrame = IS_PAVRA ? styles.pavraCardInputFrame : undefined;
 
   const removeButton = (
     <ToolbarButton
@@ -686,6 +694,7 @@ function EnvRowItem({
       onPress={handleRemove}
       disabled={disabled}
       compact={compact}
+      style={styles.trailingRemoveAction}
       testID={`custom-provider-env-remove-${index}`}
     >
       <ThemedTrash size={paneContentToolbarIconSize(compact)} uniProps={destructiveColorMapping} />
@@ -702,7 +711,7 @@ function EnvRowItem({
       autoCorrect={false}
       editable={!disabled}
       invalid={error !== null}
-      frameStyle={cardInputFrame}
+      frameStyle={settingsStyles.cardInputFrame}
       accessibilityLabel={t("settings.providers.custom.envKeyLabel")}
       testID={`custom-provider-env-key-${index}`}
     />
@@ -724,14 +733,14 @@ function EnvRowItem({
       autoCapitalize="none"
       autoCorrect={false}
       editable={!disabled}
-      frameStyle={cardInputFrame}
+      frameStyle={settingsStyles.cardInputFrame}
       accessibilityLabel={t("settings.providers.custom.envValueLabel")}
       testID={`custom-provider-env-value-${index}`}
     />
   );
 
   return (
-    <View style={styles.cardRow}>
+    <View style={[settingsStyles.row, styles.cardRow]}>
       {compact ? (
         <View style={styles.compactRowStack}>
           <View style={styles.compactRowTop}>
@@ -785,7 +794,6 @@ function InitialModelRowItem({
     [onChangeLabel, row.rowId],
   );
   const handleRemove = useCallback(() => onRemove(row.rowId), [onRemove, row.rowId]);
-  const cardInputFrame = IS_PAVRA ? styles.pavraCardInputFrame : undefined;
 
   const removeButton = (
     <ToolbarButton
@@ -793,6 +801,7 @@ function InitialModelRowItem({
       onPress={handleRemove}
       disabled={disabled}
       compact={compact}
+      style={styles.trailingRemoveAction}
       testID={`custom-provider-model-remove-${index}`}
     >
       <ThemedTrash size={paneContentToolbarIconSize(compact)} uniProps={destructiveColorMapping} />
@@ -809,7 +818,7 @@ function InitialModelRowItem({
       autoCorrect={false}
       editable={!disabled}
       invalid={error !== null}
-      frameStyle={cardInputFrame}
+      frameStyle={settingsStyles.cardInputFrame}
       accessibilityLabel={t("settings.providers.models.modelId")}
       testID={`custom-provider-model-id-${index}`}
     />
@@ -822,14 +831,14 @@ function InitialModelRowItem({
       placeholder={t("settings.providers.custom.modelLabelPlaceholder")}
       autoCorrect={false}
       editable={!disabled}
-      frameStyle={cardInputFrame}
+      frameStyle={settingsStyles.cardInputFrame}
       accessibilityLabel={t("settings.providers.custom.modelLabelField")}
       testID={`custom-provider-model-label-${index}`}
     />
   );
 
   return (
-    <View style={styles.cardRow}>
+    <View style={[settingsStyles.row, styles.cardRow]}>
       {compact ? (
         <View style={styles.compactRowStack}>
           <View style={styles.compactRowTop}>
@@ -854,89 +863,94 @@ function InitialModelRowItem({
   );
 }
 
-const styles = StyleSheet.create((theme) => ({
-  fieldGroup: {
-    gap: theme.spacing[2],
-  },
-  groupLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-  },
-  cardRow: {
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[3],
-    gap: theme.spacing[2],
-  },
-  desktopPairRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  compactRowStack: {
-    gap: theme.spacing[2],
-  },
-  compactRowTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  flexInputSlot: {
-    flex: 1,
-    minWidth: 0,
-  },
-  envKeySlot: {
-    flex: 2,
-    minWidth: 0,
-  },
-  envValueSlot: {
-    flex: 3,
-    minWidth: 0,
-  },
-  modelIdSlot: {
-    flex: 3,
-    minWidth: 0,
-  },
-  modelLabelSlot: {
-    flex: 2,
-    minWidth: 0,
-  },
-  // In Pavra themes, SettingsCard uses surface2; step nested inputs to surface0 so field bounds stay crisp.
-  pavraCardInputFrame: {
-    backgroundColor: theme.colors.surface0,
-  },
-  rowErrorText: {
-    color: theme.colors.palette.red[300],
-    fontSize: theme.fontSize.sm,
-    lineHeight: Math.round(theme.fontSize.sm * 1.4),
-  },
-  advancedSection: {
-    gap: theme.spacing[3],
-  },
-  advancedHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-  },
-  advancedToggle: {
-    marginLeft: -theme.spacing[2],
-  },
-  advancedSummary: {
-    flexShrink: 1,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  advancedBody: {
-    gap: theme.spacing[4],
-  },
-  footer: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  footerButton: {
-    flex: 1,
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const geometry = createControlGeometry(theme);
+  // Pull the ghost toggle left by its button padding + transparent border so its chevron ink
+  // lands directly on the Field-label leading rail.
+  const ghostToggleLeadingHang = mapLayout(
+    geometry.buttonMd.paddingHorizontal,
+    (padding) => -(padding + theme.borderWidth[1]),
+  );
+
+  return {
+    // Inherits the settings row's horizontal and vertical inset so card-embedded inputs share the
+    // exact leading rail with SettingsAddRow below.
+    cardRow: {
+      flexDirection: "column",
+      alignItems: "stretch",
+      justifyContent: "flex-start",
+      gap: theme.spacing[2],
+    },
+    // Hang the icon button's hitbox into the row's trailing inset so its glyph sits on the trailing rail.
+    trailingRemoveAction: {
+      marginRight: SMALL_TOOLBAR_BUTTON_HANG,
+    },
+    desktopPairRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+    },
+    compactRowStack: {
+      gap: theme.spacing[2],
+    },
+    compactRowTop: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+    },
+    flexInputSlot: {
+      flex: 1,
+      minWidth: 0,
+    },
+    envKeySlot: {
+      flex: 2,
+      minWidth: 0,
+    },
+    envValueSlot: {
+      flex: 3,
+      minWidth: 0,
+    },
+    modelIdSlot: {
+      flex: 3,
+      minWidth: 0,
+    },
+    modelLabelSlot: {
+      flex: 2,
+      minWidth: 0,
+    },
+    rowErrorText: {
+      color: theme.colors.palette.red[300],
+      fontSize: theme.fontSize.sm,
+      lineHeight: Math.round(theme.fontSize.sm * 1.4),
+    },
+    advancedSection: {
+      gap: theme.spacing[3],
+    },
+    advancedHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "flex-start",
+      gap: theme.spacing[2],
+    },
+    advancedToggle: {
+      marginLeft: ghostToggleLeadingHang,
+    },
+    advancedSummary: {
+      flexShrink: 1,
+      color: theme.colors.foregroundMuted,
+      fontSize: theme.fontSize.sm,
+    },
+    advancedBody: {
+      gap: theme.spacing[4],
+    },
+    footer: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+    },
+    footerButton: {
+      flex: 1,
+    },
+  };
+});
