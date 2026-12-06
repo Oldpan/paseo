@@ -31,6 +31,8 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { Composer } from "@/composer";
+import { agentComposer } from "@/composer/agent-composer";
+import { prepareAssistantQuoteInsertion } from "@/composer/quote-format";
 import type { ComposerInputMode } from "@/composer/input-mode";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
@@ -1346,6 +1348,21 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     onAttentionInputFocus();
     return false;
   }, [onAttentionInputFocus]);
+  const handleQuoteToComposer = useCallback(
+    (rawText: string) => {
+      if (!hasAgentComposer) {
+        return;
+      }
+      const existingText = agentInputDraft.textSource.getSnapshot();
+      const insertion = prepareAssistantQuoteInsertion(rawText, existingText);
+      if (!insertion) {
+        return;
+      }
+      agentComposer(serverId, agentId).insertText(insertion);
+      composerEditingSession.focus();
+    },
+    [agentId, agentInputDraft.textSource, composerEditingSession, hasAgentComposer, serverId],
+  );
   const streamContent = (
     <View
       style={animatedStaticStyles.content}
@@ -1368,6 +1385,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           onInitialHistoryVisibilityChange={handleInitialHistoryVisibilityChange}
           toast={toastApi}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onQuoteToComposer={hasAgentComposer ? handleQuoteToComposer : undefined}
         />
       </RenderProfile>
       {showsTrack && !draft ? (
@@ -1605,6 +1623,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   onInitialHistoryVisibilityChange,
   toast,
   onOpenWorkspaceFile,
+  onQuoteToComposer,
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   serverId: string;
@@ -1620,6 +1639,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   toast: ReturnType<typeof useToastHost>["api"];
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onQuoteToComposer?: (text: string) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
   // The track bar's space is reserved whenever the bar is mounted, pills or not: pills come and go
@@ -1716,6 +1736,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       pendingMessageSubmissions={pendingMessageSubmissions}
       turnPresentation={turnPresentation}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
+      onQuoteToComposer={onQuoteToComposer}
     />
   );
 });

@@ -5,6 +5,7 @@ import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
+import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
@@ -190,4 +191,107 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
   expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
   expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
   expect(host.textContent).toContain("Worked for 26s");
+});
+
+describe("quote reply", () => {
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+  });
+
+  it("hides the quote button when no quote handler is supplied and keeps height stable when enabled", () => {
+    renderCompletedFooter(COMPLETED_TIMING);
+    const heightWithoutQuote = host.getBoundingClientRect().height;
+    expect(host.querySelector('[aria-label="Quote reply"]')).toBeNull();
+
+    const onQuote = vi.fn();
+    act(() =>
+      root.render(
+        <CompletedTurnFooterRow
+          strategy={createNativeStreamStrategy()}
+          items={[reply]}
+          timing={COMPLETED_TIMING}
+          startIndex={0}
+          supportsTimelineCursor={false}
+          onQuoteAssistantTurn={onQuote}
+        />,
+      ),
+    );
+
+    expect(host.querySelector('[aria-label="Quote reply"]')).not.toBeNull();
+    expect(host.getBoundingClientRect().height).toBe(heightWithoutQuote);
+  });
+
+  it("quotes the full turn when nothing is selected and prefers an active selection in the same turn", async () => {
+    const onQuote = vi.fn();
+    const otherReply: StreamItem = {
+      kind: "assistant_message",
+      id: "other-reply",
+      text: "Other response.",
+      timestamp: FRIDAY_NIGHT,
+    };
+    const nextPrompt: StreamItem = {
+      kind: "user_message",
+      id: "user-prompt",
+      text: "Follow-up prompt",
+      timestamp: FRIDAY_NIGHT,
+    };
+
+    act(() =>
+      root.render(
+        <AssistantSelectionCopySurface>
+          <div data-message-id="other-reply">
+            <div data-testid="assistant-message">
+              <div data-paseo-markdown-tag="p">Other response text</div>
+            </div>
+          </div>
+          <div data-message-id="reply">
+            <div data-testid="assistant-message">
+              <div data-paseo-markdown-tag="p">Selected excerpt from this turn</div>
+            </div>
+          </div>
+          <CompletedTurnFooterRow
+            strategy={createNativeStreamStrategy()}
+            items={[otherReply, nextPrompt, reply]}
+            timing={COMPLETED_TIMING}
+            startIndex={2}
+            supportsTimelineCursor={false}
+            onQuoteAssistantTurn={onQuote}
+          />
+        </AssistantSelectionCopySurface>,
+      ),
+    );
+
+    const quoteButton = page.getByRole("button", { name: "Quote reply" });
+
+    // 1. Without selection, falls back to the full turn content.
+    await quoteButton.click();
+    expect(onQuote).toHaveBeenLastCalledWith("Done.");
+
+    // 2. With selection inside this turn, prefers the selected excerpt and clears selection.
+    const currentParagraph = host.querySelector<HTMLElement>(
+      '[data-message-id="reply"] [data-paseo-markdown-tag="p"]',
+    )!;
+    const range = document.createRange();
+    range.setStart(currentParagraph.firstChild!, 0);
+    range.setEnd(currentParagraph.firstChild!, "Selected excerpt".length);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await quoteButton.click();
+    expect(onQuote).toHaveBeenLastCalledWith("Selected excerpt");
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+
+    // 3. With selection inside a different turn, ignores it and falls back to this turn.
+    const otherParagraph = host.querySelector<HTMLElement>(
+      '[data-message-id="other-reply"] [data-paseo-markdown-tag="p"]',
+    )!;
+    const otherRange = document.createRange();
+    otherRange.selectNodeContents(otherParagraph);
+    selection.removeAllRanges();
+    selection.addRange(otherRange);
+
+    await quoteButton.click();
+    expect(onQuote).toHaveBeenLastCalledWith("Done.");
+  });
 });

@@ -4,11 +4,13 @@ import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SPACING, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
-import { getAssistantReply, type StreamItem } from "@/types/stream";
+import { getAssistantReply, getStreamItemMessageId, type StreamItem } from "@/types/stream";
+import { useReadAssistantSelection } from "@/assistant-selection-copy/surface";
 import {
   collectAssistantResponseContentForStreamRenderStrategy,
   type StreamStrategy,
 } from "./strategy";
+import { continuesResponse } from "./turn-membership";
 import { resolveAssistantTurnForkBoundary, type AssistantTurnForkBoundary } from "./turn-boundary";
 import {
   AssistantTurnFooter,
@@ -34,6 +36,7 @@ export type AssistantTurnForkHandler = (input: {
   target: AssistantForkTarget;
   boundary: AssistantTurnForkBoundary;
 }) => Promise<void> | void;
+export type AssistantTurnQuoteHandler = (text: string) => void;
 /**
  * Fork handler for the turn that is still streaming. It deliberately takes no
  * boundary: `selectForkContextRows` projects the entire timeline when neither
@@ -52,6 +55,7 @@ export const TurnFooter = memo(function TurnFooter({
   host,
   strategy,
   supportsTimelineCursor,
+  onQuoteAssistantTurn,
   onForkAssistantTurn,
   onForkInFlightTurn,
 }: {
@@ -60,6 +64,7 @@ export const TurnFooter = memo(function TurnFooter({
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  onQuoteAssistantTurn?: AssistantTurnQuoteHandler;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
 }) {
@@ -84,6 +89,7 @@ export const TurnFooter = memo(function TurnFooter({
       startIndex={host.startIndex}
       turnMetrics={host.turnMetrics}
       supportsTimelineCursor={supportsTimelineCursor}
+      onQuoteAssistantTurn={onQuoteAssistantTurn}
       onForkAssistantTurn={onForkAssistantTurn}
     />
   );
@@ -96,6 +102,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   startIndex,
   turnMetrics,
   supportsTimelineCursor,
+  onQuoteAssistantTurn,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -104,6 +111,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   startIndex: number;
   turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
+  onQuoteAssistantTurn?: AssistantTurnQuoteHandler;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   return (
@@ -115,6 +123,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         startIndex={startIndex}
         turnMetrics={turnMetrics}
         supportsTimelineCursor={supportsTimelineCursor}
+        onQuoteAssistantTurn={onQuoteAssistantTurn}
         onForkAssistantTurn={onForkAssistantTurn}
       />
     </TurnFooterRow>
@@ -165,6 +174,30 @@ function RunningTurnFooter({
   );
 }
 
+function collectAssistantTurnMessageIds(
+  strategy: TurnContentStrategy,
+  items: StreamItem[],
+  startIndex: number,
+): Set<string> {
+  const messageIds = new Set<string>();
+  let laterItem: StreamItem | null = null;
+  let index = startIndex;
+  while (index >= 0 && index < items.length) {
+    const currentItem = items[index];
+    if (!currentItem || (laterItem && !continuesResponse(currentItem, laterItem))) {
+      break;
+    }
+    const reply = getAssistantReply(currentItem);
+    if (reply) {
+      messageIds.add(getStreamItemMessageId(currentItem));
+      messageIds.add(getStreamItemMessageId(reply));
+    }
+    laterItem = currentItem;
+    index = strategy.getNeighborIndex(index, "above");
+  }
+  return messageIds;
+}
+
 function CompletedTurnFooter({
   strategy,
   items,
@@ -172,6 +205,7 @@ function CompletedTurnFooter({
   startIndex,
   turnMetrics,
   supportsTimelineCursor,
+  onQuoteAssistantTurn,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -180,8 +214,10 @@ function CompletedTurnFooter({
   startIndex: number;
   turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
+  onQuoteAssistantTurn?: AssistantTurnQuoteHandler;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
+  const readAssistantSelection = useReadAssistantSelection();
   const getContent = useCallback(
     () =>
       collectAssistantResponseContentForStreamRenderStrategy({
@@ -190,6 +226,10 @@ function CompletedTurnFooter({
         startIndex,
       }),
     [strategy, items, startIndex],
+  );
+  const getSelectedContent = useCallback(
+    () => readAssistantSelection(collectAssistantTurnMessageIds(strategy, items, startIndex)),
+    [items, readAssistantSelection, startIndex, strategy],
   );
   const boundary = resolveAssistantTurnForkBoundary({
     items,
@@ -205,10 +245,15 @@ function CompletedTurnFooter({
     },
     [boundary, onForkAssistantTurn],
   );
+  const hasAssistantReply = Boolean(getAssistantReply(items[startIndex]));
   return (
     <View style={stylesheet.turnFooterSlot}>
       <AssistantTurnFooter
-        getContent={getAssistantReply(items[startIndex]) ? getContent : undefined}
+        getContent={hasAssistantReply ? getContent : undefined}
+        getSelectedContent={
+          hasAssistantReply && onQuoteAssistantTurn ? getSelectedContent : undefined
+        }
+        onQuote={onQuoteAssistantTurn}
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}

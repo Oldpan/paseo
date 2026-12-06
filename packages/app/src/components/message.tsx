@@ -23,6 +23,8 @@ import {
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -69,6 +71,7 @@ import {
   Info,
   MicVocal,
   Plus,
+  Quote,
   Scissors,
   TriangleAlertIcon,
   XCircle,
@@ -147,6 +150,7 @@ function useDisableOuterSpacing(disableOuterSpacing: boolean | undefined) {
 }
 
 const ThemedMicVocal = withUnistyles(MicVocal);
+const ThemedQuote = withUnistyles(Quote);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
@@ -618,6 +622,8 @@ export const UserMessage = memo(function UserMessage({
 
 interface AssistantTurnFooterProps {
   getContent?: () => string;
+  getSelectedContent?: () => string | null;
+  onQuote?: (text: string) => void;
   completedAt?: Date;
   durationMs?: number | null;
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
@@ -672,6 +678,46 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
 
 const TIMESTAMP_REVEAL_MS = 3000;
 
+interface AssistantTurnFooterActionsProps {
+  getContent?: () => string;
+  getSelectedContent?: () => string | null;
+  onQuote?: (text: string) => void;
+  onFork?: (target: AssistantForkTarget) => Promise<void> | void;
+  metrics?: AgentMetric[];
+}
+
+function AssistantTurnFooterActions({
+  getContent,
+  getSelectedContent,
+  onQuote,
+  onFork,
+  metrics,
+}: AssistantTurnFooterActionsProps) {
+  const hasMetrics = metrics !== undefined && metrics.length > 0;
+  if (!getContent && !onFork && !hasMetrics) {
+    return null;
+  }
+  return (
+    <View style={assistantTurnFooterStylesheet.actions}>
+      {getContent ? (
+        <TurnCopyButton
+          getContent={getContent}
+          containerStyle={assistantTurnFooterStylesheet.copyButton}
+        />
+      ) : null}
+      {getContent && onQuote ? (
+        <TurnQuoteButton
+          getContent={getContent}
+          getSelectedContent={getSelectedContent}
+          onQuote={onQuote}
+        />
+      ) : null}
+      {onFork ? <AssistantForkMenu onFork={onFork} /> : null}
+      {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
+    </View>
+  );
+}
+
 /**
  * Footer rendered next to the copy button at the end of an assistant turn.
  * Shows the turn duration and swaps to the end timestamp when both are known.
@@ -679,6 +725,8 @@ const TIMESTAMP_REVEAL_MS = 3000;
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
+  getSelectedContent,
+  onQuote,
   completedAt,
   durationMs,
   onFork,
@@ -726,29 +774,16 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
       revealTimerRef.current = null;
     }, TIMESTAMP_REVEAL_MS);
   }, [canSwap, finePointer]);
-  const handleFork = useCallback(
-    (target: AssistantForkTarget) => {
-      return onFork?.(target);
-    },
-    [onFork],
-  );
-  const canFork = Boolean(onFork);
-  const hasMetrics = metrics !== undefined && metrics.length > 0;
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent || canFork || hasMetrics ? (
-        <View style={assistantTurnFooterStylesheet.actions}>
-          {getContent ? (
-            <TurnCopyButton
-              getContent={getContent}
-              containerStyle={assistantTurnFooterStylesheet.copyButton}
-            />
-          ) : null}
-          {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
-          {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
-        </View>
-      ) : null}
+      <AssistantTurnFooterActions
+        getContent={getContent}
+        getSelectedContent={getSelectedContent}
+        onQuote={onQuote}
+        onFork={onFork}
+        metrics={metrics}
+      />
       {primaryLabel ? (
         <Pressable
           style={assistantTurnFooterStylesheet.labelButton}
@@ -981,6 +1016,135 @@ export const TurnCopyButton = memo(function TurnCopyButton({
         );
       }}
     </Pressable>
+  );
+});
+
+const turnQuoteButtonStylesheet = StyleSheet.create((theme) => ({
+  // Matches TurnCopyButton / AssistantForkMenu / TurnMetricsButton geometry inside the 24px row.
+  trigger: {
+    alignSelf: "center",
+    padding: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  triggerHovered: {
+    backgroundColor: theme.colors.interactionHighlight,
+  },
+  triggerPressed: {
+    backgroundColor: theme.colors.interactionHighlight,
+  },
+  tooltipText: {
+    color: theme.colors.popoverForeground,
+    fontSize: theme.fontSize.sm,
+  },
+}));
+
+function turnQuoteButtonStyle({
+  hovered = false,
+}: {
+  pressed: boolean;
+  hovered?: boolean;
+}): StyleProp<ViewStyle> {
+  return [
+    turnQuoteButtonStylesheet.trigger,
+    hovered ? turnQuoteButtonStylesheet.triggerHovered : null,
+  ];
+}
+
+function renderTurnQuoteIcon({ hovered = false }: { pressed: boolean; hovered?: boolean }) {
+  return (
+    <ThemedQuote
+      size={ICON_SIZE.sm}
+      uniProps={hovered ? foregroundColorMapping : foregroundMutedColorMapping}
+    />
+  );
+}
+
+interface TurnQuoteButtonProps {
+  getContent: () => string;
+  getSelectedContent?: () => string | null;
+  onQuote: (text: string) => void;
+}
+
+export const TurnQuoteButton = memo(function TurnQuoteButton({
+  getContent,
+  getSelectedContent,
+  onQuote,
+}: TurnQuoteButtonProps) {
+  const { t } = useTranslation();
+  const pendingSelectionRef = useRef<string | null>(null);
+  const clearSelectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingSelectionTimer = useCallback(() => {
+    if (clearSelectionTimerRef.current) {
+      clearTimeout(clearSelectionTimerRef.current);
+      clearSelectionTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearPendingSelectionTimer, [clearPendingSelectionTimer]);
+
+  const handlePressIn = useCallback(() => {
+    clearPendingSelectionTimer();
+    pendingSelectionRef.current = getSelectedContent?.() ?? null;
+  }, [clearPendingSelectionTimer, getSelectedContent]);
+
+  const handlePressOut = useCallback(() => {
+    clearPendingSelectionTimer();
+    // Discard a captured selection if the pointer leaves before triggering onPress.
+    clearSelectionTimerRef.current = setTimeout(() => {
+      pendingSelectionRef.current = null;
+      clearSelectionTimerRef.current = null;
+    }, 0);
+  }, [clearPendingSelectionTimer]);
+
+  const handlePress = useCallback(() => {
+    clearPendingSelectionTimer();
+    const selected = pendingSelectionRef.current ?? getSelectedContent?.() ?? null;
+    pendingSelectionRef.current = null;
+    if (selected) {
+      if (isWeb && typeof window !== "undefined") {
+        window.getSelection()?.removeAllRanges();
+      }
+      onQuote(selected);
+      return;
+    }
+    const content = getContent();
+    if (!content) {
+      return;
+    }
+    onQuote(content);
+  }, [clearPendingSelectionTimer, getContent, getSelectedContent, onQuote]);
+
+  const label = t("message.actions.quoteTurn");
+  const tooltipContent = useMemo(
+    () => (
+      <TooltipContent side="top" align="center" offset={8}>
+        <Text style={turnQuoteButtonStylesheet.tooltipText}>{label}</Text>
+      </TooltipContent>
+    ),
+    [label],
+  );
+
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild triggerRefProp="ref">
+        <PressHighlight
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          onPress={handlePress}
+          highlightStyle={turnQuoteButtonStylesheet.triggerPressed}
+          style={turnQuoteButtonStyle}
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          testID="turn-quote-button"
+        >
+          {renderTurnQuoteIcon}
+        </PressHighlight>
+      </TooltipTrigger>
+      {tooltipContent}
+    </Tooltip>
   );
 });
 

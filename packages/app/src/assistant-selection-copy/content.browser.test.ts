@@ -14,6 +14,7 @@ import {
   createAssistantSelectionClipboardContent,
   createElementClipboardContent,
 } from "./content.web";
+import { AssistantSelectionCopySurface } from "./surface.web";
 import { MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE } from "./markup";
 
 const fixture = `
@@ -1236,5 +1237,154 @@ describe("math selection copy", () => {
     const crossing = copyBetween([textNode(mathmlAnnotation), 0], [secondLeaf, 1]);
     expect(crossing?.plainText).toBe("a+b");
     expect(crossing?.plainText).not.toContain("a + b + c");
+  });
+});
+
+describe("AssistantSelectionCopySurface floating quote pill", () => {
+  let root: Root | undefined;
+  let host: HTMLElement | undefined;
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    if (root) {
+      flushSync(() => root!.unmount());
+      root = undefined;
+    }
+    host?.remove();
+    host = undefined;
+  });
+
+  function mountSurface(onQuoteSelection?: (text: string) => void): HTMLElement {
+    host = document.createElement("div");
+    host.style.padding = "120px 40px";
+    document.body.append(host);
+    root = createRoot(host);
+    flushSync(() =>
+      root!.render(
+        h(
+          I18nextProvider,
+          { i18n },
+          h(AssistantSelectionCopySurface, {
+            onQuoteSelection,
+            children: h(
+              "div",
+              {
+                "data-testid": "agent-chat-scroll",
+                style: { overflow: "auto", maxHeight: "300px" },
+              },
+              h(
+                "div",
+                { "data-testid": "assistant-message" },
+                h(
+                  "div",
+                  { "data-paseo-markdown-tag": "p" },
+                  "Prefix ",
+                  h("span", { "data-paseo-markdown-tag": "strong" }, "bold text"),
+                  " suffix.",
+                ),
+              ),
+              h("div", { "data-testid": "user-message" }, "User prompt text"),
+            ),
+          }),
+        ),
+      ),
+    );
+    return host;
+  }
+
+  function triggerSelectionChange() {
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+
+  it("shows the floating Quote pill for assistant text selection and quotes on click", async () => {
+    const onQuote = vi.fn();
+    const container = mountSurface(onQuote);
+    const strong = fixtureElement(container, '[data-paseo-markdown-tag="strong"]');
+
+    selectNodeContents(strong);
+    triggerSelectionChange();
+
+    const pill = await vi.waitFor(() => {
+      const node = document.querySelector<HTMLElement>(
+        '[data-testid="assistant-selection-quote-pill"]',
+      );
+      expect(node).not.toBeNull();
+      return node!;
+    });
+    expect(pill.textContent).toContain("Quote");
+
+    pill.click();
+
+    await vi.waitFor(() => expect(onQuote).toHaveBeenCalledWith("**bold text**"));
+    expect(window.getSelection()?.isCollapsed).toBe(true);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull(),
+    );
+  });
+
+  it("ignores selections outside assistant messages and when onQuoteSelection is omitted", async () => {
+    const onQuote = vi.fn();
+    const container = mountSurface(onQuote);
+    const userMessage = fixtureElement(container, '[data-testid="user-message"]');
+
+    selectNodeContents(userMessage);
+    triggerSelectionChange();
+    await Promise.resolve();
+    expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull();
+
+    flushSync(() => root!.unmount());
+    root = undefined;
+    host?.remove();
+    host = undefined;
+
+    const readOnlyContainer = mountSurface(undefined);
+    const strong = fixtureElement(readOnlyContainer, '[data-paseo-markdown-tag="strong"]');
+    selectNodeContents(strong);
+    triggerSelectionChange();
+    await Promise.resolve();
+    expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull();
+  });
+
+  it("dismisses cleanly on Escape, scroll, and window blur", async () => {
+    const onQuote = vi.fn();
+    const container = mountSurface(onQuote);
+    const strong = fixtureElement(container, '[data-paseo-markdown-tag="strong"]');
+    const scrollHost = fixtureElement(container, '[data-testid="agent-chat-scroll"]');
+
+    const selectAndWaitForPill = async () => {
+      window.getSelection()?.removeAllRanges();
+      selectNodeContents(strong);
+      triggerSelectionChange();
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector('[data-testid="assistant-selection-quote-pill"]'),
+        ).not.toBeNull(),
+      );
+    };
+
+    // Dismiss on Escape
+    await selectAndWaitForPill();
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull(),
+    );
+
+    // Dismiss on scroll inside the transcript
+    await selectAndWaitForPill();
+    scrollHost.dispatchEvent(new Event("scroll"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull(),
+    );
+
+    // Dismiss on window blur
+    await selectAndWaitForPill();
+    window.dispatchEvent(new Event("blur"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="assistant-selection-quote-pill"]')).toBeNull(),
+    );
+
+    expect(onQuote).not.toHaveBeenCalled();
   });
 });
